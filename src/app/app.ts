@@ -1,12 +1,336 @@
-import { Component, signal } from '@angular/core';
-import { RouterOutlet } from '@angular/router';
+import { Component, OnDestroy, OnInit, computed, signal } from '@angular/core';
+import { DatePipe } from '@angular/common';
+import { RouterLink } from '@angular/router';
+import { AuthChangeEvent, Session } from '@supabase/supabase-js';
+import { SupabaseService } from './supabase.service';
 
-@Component({
-  imports: [RouterOutlet],
-  selector: 'app-root',
-  styleUrl: './app.css',
-  templateUrl: './app.html',
-})
-export class App {
-  protected readonly title = signal('arca-continental');
+interface Bulletin { id: string; title: string; body: string; progress: number; created_at: string; }
+interface ServiceItem { id: string; name: string; description: string; active: boolean; }
+interface StaffMember { id: string; full_name: string; first_name: string | null; last_name: string | null; dni: string | null; birth_date: string | null; company: string | null; email: string | null; login_id: string | null; shift: number; }
+interface AttendanceRecord { id: string; staff_id: string; attendance_date: string; recorded_by?: string; created_at?: string; }
+interface Company { id: string; name: string; active: boolean; }
+
+@Component({ imports: [RouterLink, DatePipe], selector: 'app-root', styleUrl: './app.css', templateUrl: './app.html' })
+export class App implements OnInit, OnDestroy {
+  readonly shifts = [
+    { id: 1, name: 'Turno 1', hours: '07:00 a 15:00' },
+    { id: 2, name: 'Turno 2', hours: '15:00 a 23:00' },
+    { id: 3, name: 'Turno 3', hours: '23:00 a 07:00' },
+  ];
+  readonly selectedShiftInfo = computed(() => this.shifts.find((shift) => shift.id === this.selectedShift()) ?? this.shifts[0]);
+  readonly session = signal<Session | null>(null);
+  readonly role = signal<'admin' | 'user'>('user');
+  readonly loading = signal(true);
+  readonly busy = signal(false);
+  readonly email = signal('');
+  readonly password = signal('');
+  readonly adminEmail = signal('');
+  readonly adminPassword = signal('');
+  readonly needsPassword = signal(false);
+  readonly error = signal('');
+  readonly rosterError = signal('');
+  readonly message = signal('');
+  readonly staffCreated = signal<{ loginId: string; email: string } | null>(null);
+  readonly announcements = signal<Bulletin[]>([]);
+  readonly services = signal<ServiceItem[]>([]);
+  readonly staff = signal<StaffMember[]>([]);
+  readonly companies = signal<Company[]>([]);
+  readonly selectedCompanyId = signal('');
+  readonly companyName = signal('');
+  readonly attendance = signal<AttendanceRecord[]>([]);
+  readonly loadingRoster = signal(false);
+  readonly attendanceReport = signal<AttendanceRecord[]>([]);
+  readonly selectedShift = signal<number | null>(null);
+  readonly staffName = signal('');
+  readonly staffLastName = signal('');
+  readonly staffDni = signal('');
+  readonly staffBirthDate = signal('');
+  readonly staffEmail = signal('');
+  readonly staffPassword = signal('');
+  readonly staffShift = signal(1);
+  readonly savingAttendance = signal<string | null>(null);
+  readonly todayDate = this.localDate();
+  readonly attendanceDate = signal(this.todayDate);
+  readonly userCount = signal(0);
+  readonly tab = signal<'overview' | 'users' | 'updates' | 'services' | 'personnel' | 'attendance'>('overview');
+  readonly inviteEmail = signal('');
+  readonly inviteName = signal('');
+  readonly updateTitle = signal('');
+  readonly updateBody = signal('');
+  readonly progress = signal(0);
+  readonly newServiceName = signal('');
+  readonly newServiceDescription = signal('');
+  readonly isAdmin = computed(() => this.role() === 'admin');
+  readonly displayName = computed(() => this.session()?.user.user_metadata['full_name'] || this.session()?.user.email?.split('@')[0] || 'colaborador');
+  private authSubscription?: { unsubscribe: () => void };
+
+  constructor(readonly auth: SupabaseService) {}
+
+  async ngOnInit(): Promise<void> {
+    if (!this.auth.client) { this.loading.set(false); return; }
+    const { data } = this.auth.client.auth.onAuthStateChange((_event: AuthChangeEvent, session) => {
+      this.session.set(session);
+      if (session) {
+        this.needsPassword.set(session.user.user_metadata['must_set_password'] === true);
+        globalThis.setTimeout(() => void this.loadWorkspace(session), 0);
+      } else { this.role.set('user'); this.needsPassword.set(false); this.announcements.set([]); this.services.set([]); }
+    });
+    this.authSubscription = data.subscription;
+    const { data: sessionData } = await this.auth.client.auth.getSession();
+    this.session.set(sessionData.session);
+    if (sessionData.session) {
+      this.needsPassword.set(sessionData.session.user.user_metadata['must_set_password'] === true);
+      await this.loadWorkspace(sessionData.session);
+    }
+    this.loading.set(false);
+  }
+
+  ngOnDestroy(): void { this.authSubscription?.unsubscribe(); }
+  inputValue(event: Event): string { return (event.target as HTMLInputElement).value; }
+  numberValue(event: Event): number { return Number((event.target as HTMLInputElement).value); }
+  activeService(service: ServiceItem): boolean { return service.active; }
+  setTab(value: 'overview' | 'users' | 'updates' | 'services' | 'personnel' | 'attendance'): void {
+    this.tab.set(value); this.error.set(''); this.message.set('');
+    if (value === 'attendance') void this.loadAttendanceReport();
+  }
+
+  async selectShift(value: number): Promise<void> {
+    this.selectedShift.set(value); this.error.set(''); this.message.set('');
+    if (!this.auth.client) return;
+    this.loadingRoster.set(true); this.rosterError.set('');
+    const result = await this.auth.client.from('staff_roster')
+      .select('id,full_name,shift').eq('shift', value).order('full_name');
+    if (result.error) this.rosterError.set('No se pudo cargar el listado de personal. Verifica que el esquema de Supabase esté actualizado.');
+    this.staff.set((result.data ?? []) as StaffMember[]);
+    if (this.session()) {
+      const { data: attendance } = await this.auth.client.from('attendance')
+        .select('id,staff_id,attendance_date').eq('attendance_date', this.attendanceDate());
+      this.attendance.set((attendance ?? []) as AttendanceRecord[]);
+    } else this.attendance.set([]);
+    this.loadingRoster.set(false);
+  }
+
+  chooseShift(value: number): void {
+    this.selectedShift.set(value); this.error.set(''); this.message.set('');
+    if (!this.session() || !this.isAdmin()) void this.selectShift(value);
+  }
+
+  backToAccessOptions(): void {
+    this.selectedShift.set(null);
+    this.error.set('');
+    this.message.set('');
+    this.rosterError.set('');
+    this.staff.set([]);
+    this.attendance.set([]);
+  }
+
+  async registerAttendance(member: StaffMember): Promise<void> {
+    if (!this.auth.client || !this.session()) return;
+    this.savingAttendance.set(member.id); this.error.set(''); this.message.set('');
+    const { error } = await this.auth.client.from('attendance').insert({
+      staff_id: member.id,
+      attendance_date: this.attendanceDate(),
+      recorded_by: this.session()!.user.id,
+    });
+    this.savingAttendance.set(null);
+    if (error) { this.error.set(error.code === '23505' ? 'La asistencia de esta persona ya fue registrada hoy.' : error.message); return; }
+    this.attendance.update((rows) => [...rows, { id: member.id, staff_id: member.id, attendance_date: this.attendanceDate() }]);
+    this.message.set(`Asistencia registrada para ${member.full_name}.`);
+  }
+
+  hasAttendance(staffId: string): boolean { return this.attendance().some((row) => row.staff_id === staffId); }
+  hasReportAttendance(staffId: string): boolean { return this.attendanceReport().some((row) => row.staff_id === staffId); }
+  reportRecord(staffId: string): AttendanceRecord | undefined { return this.attendanceReport().find((row) => row.staff_id === staffId); }
+  attendanceCount(): number { return this.attendanceReport().length; }
+  pendingAttendanceCount(): number { return Math.max(0, this.staff().length - this.attendanceCount()); }
+  hasActiveCompanies(): boolean { return this.companies().some((company) => company.active); }
+  staffForShift(shift: number): StaffMember[] { return this.staff().filter((member) => member.shift === shift); }
+
+  async addStaff(event: Event): Promise<void> {
+    event.preventDefault(); if (!this.auth.client) return;
+    const company = this.companies().find((item) => item.id === this.selectedCompanyId());
+    if (!company) { this.error.set('Selecciona una empresa contratada.'); return; }
+    this.busy.set(true); this.error.set(''); this.message.set(''); this.staffCreated.set(null);
+    const accountEmail = this.staffEmail().trim();
+    const { data, error } = await this.auth.client.functions.invoke('admin-create-staff', { body: {
+      first_name: this.staffName().trim(),
+      last_name: this.staffLastName().trim(),
+      dni: this.staffDni().trim(),
+      birth_date: this.staffBirthDate(),
+      company_id: company.id,
+      shift: this.staffShift(),
+      email: accountEmail,
+      password: this.staffPassword(),
+    } });
+    this.busy.set(false);
+    if (error) {
+      let detail = error.message;
+      if (error.context instanceof Response) {
+        try { detail = (await error.context.json() as { error?: string }).error ?? detail; } catch { /* Keep the SDK message. */ }
+      }
+      this.error.set(detail); return;
+    }
+    if (!data?.login_id) { this.error.set('No se pudo generar el ID de acceso.'); return; }
+    this.staffName.set(''); this.staffLastName.set(''); this.staffDni.set(''); this.staffBirthDate.set(''); this.staffEmail.set(''); this.staffPassword.set('');
+    this.staffCreated.set({ loginId: data.login_id, email: accountEmail });
+    await this.loadStaff();
+  }
+
+  async addCompany(event: Event): Promise<void> {
+    event.preventDefault(); if (!this.auth.client) return;
+    this.busy.set(true); this.error.set(''); this.message.set('');
+    const { error } = await this.auth.client.from('companies').insert({ name: this.companyName().trim() });
+    this.busy.set(false);
+    if (error) { this.error.set(error.code === '23505' ? 'Esta empresa ya está en el listado.' : error.message); return; }
+    this.companyName.set(''); this.message.set('Empresa agregada al listado.'); await this.loadCompanies();
+  }
+
+  async toggleCompany(company: Company): Promise<void> {
+    if (!this.auth.client) return;
+    const { error } = await this.auth.client.from('companies').update({ active: !company.active }).eq('id', company.id);
+    if (error) { this.error.set(error.message); return; }
+    await this.loadCompanies();
+  }
+
+  async signIn(event: Event): Promise<void> {
+    event.preventDefault();
+    if (!this.auth.client) return;
+    this.busy.set(true); this.error.set(''); this.message.set('');
+    try {
+      const identifier = this.email().trim();
+      let loginEmail = identifier;
+      if (!identifier.includes('@')) {
+        const { data, error } = await this.auth.client.functions.invoke('resolve-staff-login', { body: { login_id: identifier } });
+        if (error || !data?.email) throw new Error('ID de usuario no encontrado. Verifica el ID o inicia sesión con tu correo.');
+        loginEmail = data.email;
+      }
+      const { error } = await this.auth.client.auth.signInWithPassword({ email: loginEmail, password: this.password() });
+      if (error) throw error;
+      const { data: { user } } = await this.auth.client.auth.getUser();
+      const { data: profile } = await this.auth.client.from('profiles').select('role').eq('id', user?.id ?? '').maybeSingle();
+      if (profile?.role !== 'user') {
+        await this.auth.client.auth.signOut();
+        throw new Error('Usa el acceso de administrador que aparece abajo.');
+      }
+    } catch (cause) { this.error.set(cause instanceof Error ? cause.message : 'No se pudo completar el acceso.'); }
+    finally { this.busy.set(false); }
+  }
+
+  async signInAdmin(event: Event): Promise<void> {
+    event.preventDefault();
+    if (!this.auth.client) return;
+    this.busy.set(true); this.error.set('');
+    try {
+      const { error } = await this.auth.client.auth.signInWithPassword({ email: this.adminEmail().trim(), password: this.adminPassword() });
+      if (error) throw error;
+      const { data: { user } } = await this.auth.client.auth.getUser();
+      const { data: profile } = await this.auth.client.from('profiles').select('role').eq('id', user?.id ?? '').maybeSingle();
+      if (profile?.role !== 'admin') {
+        await this.auth.client.auth.signOut();
+        throw new Error('Esta cuenta no tiene permisos de administrador.');
+      }
+    } catch (cause) { this.error.set(cause instanceof Error ? cause.message : 'No se pudo completar el acceso de administrador.'); }
+    finally { this.busy.set(false); }
+  }
+
+  async signOut(): Promise<void> { await this.auth.client?.auth.signOut(); }
+
+  async setInitialPassword(event: Event): Promise<void> {
+    event.preventDefault(); if (!this.auth.client) return;
+    this.busy.set(true); this.error.set('');
+    const userMetadata = this.session()?.user.user_metadata ?? {};
+    const { error } = await this.auth.client.auth.updateUser({ password: this.password(), data: { ...userMetadata, must_set_password: false } });
+    this.busy.set(false);
+    if (error) { this.error.set(error.message); return; }
+    this.password.set(''); this.needsPassword.set(false);
+  }
+
+  async inviteUser(event: Event): Promise<void> {
+    event.preventDefault(); if (!this.auth.client) return;
+    this.busy.set(true); this.error.set(''); this.message.set('');
+    const { data, error } = await this.auth.client.functions.invoke('admin-create-user', { body: { email: this.inviteEmail(), full_name: this.inviteName() } });
+    this.busy.set(false);
+    if (error) { this.error.set(error.message); return; }
+    this.message.set(`Invitación enviada a ${this.inviteEmail()}.`); this.inviteEmail.set(''); this.inviteName.set('');
+  }
+
+  async publishUpdate(event: Event): Promise<void> {
+    event.preventDefault(); if (!this.auth.client) return;
+    this.busy.set(true); this.error.set(''); this.message.set('');
+    const { error } = await this.auth.client.from('announcements').insert({ title: this.updateTitle(), body: this.updateBody(), progress: this.progress(), author_id: this.session()?.user.id });
+    this.busy.set(false);
+    if (error) { this.error.set(error.message); return; }
+    this.updateTitle.set(''); this.updateBody.set(''); this.progress.set(0); this.message.set('Avance publicado.'); await this.loadWorkspace(this.session()!);
+  }
+
+  async addService(event: Event): Promise<void> {
+    event.preventDefault(); if (!this.auth.client) return;
+    this.busy.set(true); this.error.set(''); this.message.set('');
+    const { error } = await this.auth.client.from('platform_services').insert({ name: this.newServiceName(), description: this.newServiceDescription() });
+    this.busy.set(false);
+    if (error) { this.error.set(error.message); return; }
+    this.newServiceName.set(''); this.newServiceDescription.set(''); this.message.set('Servicio agregado.'); await this.loadWorkspace(this.session()!);
+  }
+
+  async toggleService(service: ServiceItem): Promise<void> {
+    if (!this.auth.client) return;
+    const { error } = await this.auth.client.from('platform_services').update({ active: !service.active }).eq('id', service.id);
+    if (error) { this.error.set(error.message); return; }
+    await this.loadWorkspace(this.session()!);
+  }
+
+  private async loadWorkspace(session: Session): Promise<void> {
+    if (!this.auth.client) return;
+    const { data: profile } = await this.auth.client.from('profiles').select('role').eq('id', session.user.id).maybeSingle();
+    this.role.set(profile?.role === 'admin' ? 'admin' : 'user');
+    if (profile?.role === 'user' && this.selectedShift() !== null) await this.selectShift(this.selectedShift()!);
+    const [announcementResult, serviceResult] = await Promise.all([
+      this.auth.client.from('announcements').select('id,title,body,progress,created_at').order('created_at', { ascending: false }).limit(8),
+      this.auth.client.from('platform_services').select('id,name,description,active').order('created_at', { ascending: true }),
+    ]);
+    this.announcements.set((announcementResult.data ?? []) as Bulletin[]);
+    this.services.set((serviceResult.data ?? []) as ServiceItem[]);
+    if (profile?.role === 'admin') {
+      const { count } = await this.auth.client.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'user');
+      this.userCount.set(count ?? 0);
+      await Promise.all([this.loadStaff(), this.loadCompanies(), this.loadAttendanceReport()]);
+    }
+  }
+
+  private async loadStaff(): Promise<void> {
+    if (!this.auth.client) return;
+    const { data } = await this.auth.client.from('staff_admin_directory').select('id,full_name,first_name,last_name,dni,birth_date,company,email,login_id,shift').order('shift').order('full_name');
+    this.staff.set((data ?? []) as StaffMember[]);
+  }
+
+  private async loadCompanies(): Promise<void> {
+    if (!this.auth.client) return;
+    const { data } = await this.auth.client.from('companies').select('id,name,active').order('name');
+    this.companies.set((data ?? []) as Company[]);
+    if (!this.companies().some((company) => company.id === this.selectedCompanyId() && company.active)) {
+      this.selectedCompanyId.set(this.companies().find((company) => company.active)?.id ?? '');
+    }
+  }
+
+  private async loadAttendanceReport(): Promise<void> {
+    if (!this.auth.client) return;
+    const { data, error } = await this.auth.client.from('attendance')
+      .select('id,staff_id,attendance_date,recorded_by,created_at')
+      .eq('attendance_date', this.attendanceDate())
+      .order('created_at', { ascending: true });
+    if (error) { this.error.set(error.message); return; }
+    this.attendanceReport.set((data ?? []) as AttendanceRecord[]);
+  }
+
+  async changeAttendanceDate(event: Event): Promise<void> {
+    const date = this.inputValue(event);
+    if (!date) return;
+    this.attendanceDate.set(date);
+    await this.loadAttendanceReport();
+  }
+
+  private localDate(): string {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  }
 }

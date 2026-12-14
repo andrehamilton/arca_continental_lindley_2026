@@ -1,0 +1,162 @@
+-- Apply in the Supabase SQL Editor. New accounts created through the admin
+-- invitation function receive the user role by default.
+create table if not exists public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  full_name text not null default '',
+  role text not null default 'user' check (role in ('user', 'admin')),
+  created_at timestamptz not null default now()
+);
+
+create or replace function public.is_platform_admin()
+returns boolean language sql stable security definer set search_path = ''
+as $$ select exists (select 1 from public.profiles where id = (select auth.uid()) and role = 'admin'); $$;
+
+alter table public.profiles enable row level security;
+drop policy if exists "Users can read their own profile" on public.profiles;
+create policy "Users can read their own profile" on public.profiles
+  for select to authenticated using ((select auth.uid()) = id or (select public.is_platform_admin()));
+drop policy if exists "Admins can update profiles" on public.profiles;
+create policy "Admins can update profiles" on public.profiles
+  for update to authenticated using ((select public.is_platform_admin())) with check ((select public.is_platform_admin()));
+
+create or replace function public.create_user_profile()
+returns trigger language plpgsql security definer set search_path = ''
+as $$ begin
+  insert into public.profiles (id, full_name, role)
+  values (new.id, coalesce(new.raw_user_meta_data ->> 'full_name', ''), 'user');
+  return new;
+end; $$;
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created after insert on auth.users
+  for each row execute procedure public.create_user_profile();
+
+-- Backfill Auth accounts that existed before this schema was applied.
+insert into public.profiles (id, full_name, role)
+select id, coalesce(raw_user_meta_data ->> 'full_name', ''), 'user'
+from auth.users
+on conflict (id) do nothing;
+
+create table if not exists public.announcements (
+  id uuid primary key default gen_random_uuid(),
+  title text not null check (length(title) between 1 and 160),
+  body text not null check (length(body) between 1 and 5000),
+  progress smallint not null default 0 check (progress between 0 and 100),
+  author_id uuid not null references public.profiles(id),
+  created_at timestamptz not null default now()
+);
+alter table public.announcements enable row level security;
+drop policy if exists "Authenticated users can read announcements" on public.announcements;
+create policy "Authenticated users can read announcements" on public.announcements
+  for select to authenticated using (true);
+drop policy if exists "Admins can manage announcements" on public.announcements;
+create policy "Admins can manage announcements" on public.announcements
+  for all to authenticated using ((select public.is_platform_admin())) with check ((select public.is_platform_admin()));
+
+create table if not exists public.platform_services (
+  id uuid primary key default gen_random_uuid(),
+  name text not null unique check (length(name) between 1 and 120),
+  description text not null default '',
+  active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+alter table public.platform_services enable row level security;
+drop policy if exists "Authenticated users can read services" on public.platform_services;
+create policy "Authenticated users can read services" on public.platform_services
+  for select to authenticated using (true);
+drop policy if exists "Admins can manage services" on public.platform_services;
+create policy "Admins can manage services" on public.platform_services
+  for all to authenticated using ((select public.is_platform_admin())) with check ((select public.is_platform_admin()));
+
+-- Employee roster is separate from login accounts. Employees do not need a
+-- Supabase Auth account to appear in a shift roster.
+create table if not exists public.companies (
+  id uuid primary key default gen_random_uuid(),
+  name text not null check (length(name) between 2 and 160),
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+create unique index if not exists companies_name_case_insensitive
+  on public.companies (lower(name));
+alter table public.companies enable row level security;
+drop policy if exists "Admins can manage companies" on public.companies;
+create policy "Admins can manage companies" on public.companies
+  for all to authenticated using ((select public.is_platform_admin())) with check ((select public.is_platform_admin()));
+grant select, insert, update, delete on public.companies to authenticated;
+
+create table if not exists public.staff (
+  id uuid primary key default gen_random_uuid(),
+  full_name text not null check (length(full_name) between 2 and 160),
+  first_name text not null check (length(first_name) between 1 and 80),
+  last_name text not null check (length(last_name) between 1 and 120),
+  dni text not null unique check (dni ~ '^[0-9]{8}$'),
+  birth_date date not null,
+  company text not null check (length(company) between 1 and 160),
+  company_id uuid references public.companies(id) on delete restrict,
+  email text not null,
+  login_id text not null,
+  auth_user_id uuid unique references auth.users(id) on delete set null,
+  shift smallint not null check (shift between 1 and 3),
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+-- Add the personal-data fields when upgrading a database with an older staff table.
+alter table public.staff add column if not exists first_name text;
+alter table public.staff add column if not exists last_name text;
+alter table public.staff add column if not exists dni text;
+alter table public.staff add column if not exists birth_date date;
+alter table public.staff add column if not exists company text;
+alter table public.staff add column if not exists company_id uuid references public.companies(id) on delete restrict;
+alter table public.staff add column if not exists email text;
+alter table public.staff add column if not exists login_id text;
+alter table public.staff add column if not exists auth_user_id uuid references auth.users(id) on delete set null;
+create unique index if not exists staff_dni_unique on public.staff (dni) where dni is not null;
+create unique index if not exists staff_login_id_unique on public.staff (login_id) where login_id is not null;
+create unique index if not exists staff_email_unique on public.staff (lower(email)) where email is not null;
+create unique index if not exists staff_auth_user_unique on public.staff (auth_user_id) where auth_user_id is not null;
+alter table public.staff enable row level security;
+drop policy if exists "Authenticated users can read active staff" on public.staff;
+drop policy if exists "Admins can read staff" on public.staff;
+create policy "Admins can read staff" on public.staff for select to authenticated
+  using ((select public.is_platform_admin()));
+drop policy if exists "Admins can manage staff" on public.staff;
+create policy "Admins can manage staff" on public.staff
+  for all to authenticated using ((select public.is_platform_admin())) with check ((select public.is_platform_admin()));
+
+-- Keep personal identifiers and birth dates out of the roster available to users.
+create or replace view public.staff_roster with (security_barrier = true) as
+  select id, full_name, shift from public.staff where active;
+create or replace view public.staff_admin_directory with (security_barrier = true) as
+  select s.id, s.full_name, s.first_name, s.last_name, s.dni, s.birth_date,
+    coalesce(c.name, s.company) as company, s.shift, s.email, s.login_id
+  from public.staff s left join public.companies c on c.id = s.company_id
+  where s.active and public.is_platform_admin();
+revoke all on public.staff from anon, authenticated;
+grant insert, update, delete on public.staff to authenticated;
+revoke all on public.staff_roster from anon, public;
+grant select on public.staff_roster to anon, authenticated;
+revoke all on public.staff_admin_directory from anon, public;
+grant select on public.staff_admin_directory to authenticated;
+
+create table if not exists public.attendance (
+  id uuid primary key default gen_random_uuid(),
+  staff_id uuid not null references public.staff(id),
+  attendance_date date not null default current_date,
+  recorded_by uuid not null references public.profiles(id),
+  created_at timestamptz not null default now(),
+  unique (staff_id, attendance_date)
+);
+alter table public.attendance enable row level security;
+drop policy if exists "Authenticated users can read attendance" on public.attendance;
+create policy "Authenticated users can read attendance" on public.attendance
+  for select to authenticated using (true);
+drop policy if exists "Users can register attendance" on public.attendance;
+create policy "Users can register attendance" on public.attendance
+  for insert to authenticated with check ((select auth.uid()) = recorded_by);
+drop policy if exists "Admins can manage attendance" on public.attendance;
+create policy "Admins can manage attendance" on public.attendance
+  for all to authenticated using ((select public.is_platform_admin())) with check ((select public.is_platform_admin()));
+
+-- Turn off Supabase Auth > Settings > User Signups > Allow new users to sign up.
+-- Create the first admin account in the dashboard, then promote its profile:
+-- update public.profiles set role = 'admin' where id = (select id from auth.users where email = 'admin@empresa.com');
