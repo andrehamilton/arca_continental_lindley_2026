@@ -89,6 +89,7 @@ export class App implements OnInit, OnDestroy {
   readonly isAdmin = computed(() => this.role() === 'admin');
   readonly displayName = computed(() => this.session()?.user.user_metadata['full_name'] || this.session()?.user.email?.split('@')[0] || 'colaborador');
   private authSubscription?: { unsubscribe: () => void };
+  private workspaceUserId: string | null = null;
 
   constructor(readonly auth: SupabaseService) {}
 
@@ -102,6 +103,7 @@ export class App implements OnInit, OnDestroy {
       } else {
         this.role.set('user'); this.needsPassword.set(false); this.announcements.set([]); this.services.set([]);
         this.ownStaffId.set(null); this.ownShift.set(null); this.staff.set([]); this.attendance.set([]);
+        this.workspaceUserId = null;
       }
     });
     this.authSubscription = data.subscription;
@@ -445,6 +447,10 @@ export class App implements OnInit, OnDestroy {
 
   private async loadWorkspace(session: Session): Promise<void> {
     if (!this.auth.client) return;
+    if (this.workspaceUserId !== session.user.id) {
+      this.workspaceUserId = session.user.id;
+      this.tab.set('overview');
+    }
     const { data: profile } = await this.auth.client.from('profiles').select('role').eq('id', session.user.id).maybeSingle();
     this.role.set(profile?.role === 'admin' ? 'admin' : 'user');
     if (profile?.role === 'user') {
