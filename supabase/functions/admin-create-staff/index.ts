@@ -48,11 +48,21 @@ Deno.serve(async (request: Request) => {
     .select('id,name').eq('id', companyId).eq('active', true).maybeSingle();
   if (companyError || !company) return json({ error: 'Selecciona una empresa contratada activa.' }, 400);
 
+  const initials = (value: string) => {
+    const words = value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').match(/[A-Za-z]+/g) ?? [];
+    const usefulWords = words.filter((word) => !['de', 'del', 'la', 'las', 'los', 'y'].includes(word.toLowerCase()));
+    const result = usefulWords.length > 1
+      ? usefulWords.slice(0, 2).map((word) => word[0]).join('')
+      : (usefulWords[0] ?? '').slice(0, 2);
+    return result.toUpperCase().padEnd(2, 'X').slice(0, 2);
+  };
+  const surnameInitials = initials(lastName || firstName);
+  const givenNameInitials = initials(firstName);
   let loginId = '';
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const random = new Uint8Array(12);
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const random = new Uint16Array(1);
     crypto.getRandomValues(random);
-    const candidate = `ACL-${Array.from(random, (byte) => byte.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+    const candidate = `ACL-${surnameInitials}-${givenNameInitials}-${100 + (random[0] % 900)}`;
     const { data: existing } = await adminClient.from('staff').select('id').eq('login_id', candidate).maybeSingle();
     if (!existing) { loginId = candidate; break; }
   }

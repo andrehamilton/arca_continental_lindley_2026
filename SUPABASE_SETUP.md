@@ -42,3 +42,5 @@ Las funciones usan `SUPABASE_URL`, `SUPABASE_ANON_KEY` y `SUPABASE_SERVICE_ROLE_
 - Seguridad: RLS limita las operaciones de base de datos a los roles autorizados.
 
 Antes de producción, configura Authentication → URL Configuration con los dominios de la aplicación.
+
+Generated staff IDs use `ACL-` followed by two surname initials, two given-name initials, and a three-digit random number (for example, `ACL-TM-SC-482`).
