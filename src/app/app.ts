@@ -7,7 +7,7 @@ import { SupabaseService } from './supabase.service';
 interface Bulletin { id: string; title: string; body: string; progress: number; created_at: string; }
 interface ServiceItem { id: string; name: string; description: string; active: boolean; }
 interface StaffMember { id: string; full_name: string; first_name: string | null; last_name: string | null; dni: string | null; birth_date: string | null; company: string | null; company_id: string | null; email: string | null; login_id: string | null; shift: number; active: boolean; }
-interface AttendanceRecord { id: string; staff_id: string; attendance_date: string; recorded_by?: string; created_at?: string; }
+interface AttendanceRecord { id: string; staff_id: string; attendance_date: string; line_number?: number | null; recorded_by?: string; created_at?: string; }
 interface OwnStaffProfile { first_name: string; last_name: string | null; dni: string | null; birth_date: string | null; contact_email: string | null; }
 interface ShiftChange { id: string; previous_shift: number; new_shift: number; changed_at: string; changed_by_name: string; }
 interface Company { id: string; name: string; active: boolean; }
@@ -19,6 +19,7 @@ export class App implements OnInit, OnDestroy {
     { id: 2, name: 'Turno 2', hours: '15:00 a 23:00' },
     { id: 3, name: 'Turno 3', hours: '23:00 a 07:00' },
   ];
+  readonly productionLines = Array.from({ length: 12 }, (_, index) => index + 1);
   readonly selectedShiftInfo = computed(() => this.shifts.find((shift) => shift.id === this.selectedShift()) ?? this.shifts[0]);
   readonly session = signal<Session | null>(null);
   readonly role = signal<'admin' | 'user'>('user');
@@ -75,6 +76,7 @@ export class App implements OnInit, OnDestroy {
   readonly editCompanyId = signal('');
   readonly editShift = signal(1);
   readonly savingAttendance = signal<string | null>(null);
+  readonly selectingAttendanceFor = signal<string | null>(null);
   readonly todayDate = this.localDate();
   readonly attendanceDate = signal(this.todayDate);
   readonly userCount = signal(0);
@@ -166,7 +168,7 @@ export class App implements OnInit, OnDestroy {
 
   async downloadOwnReport(): Promise<void> {
     const rows = this.ownHistory();
-    const csv = ['Fecha,Asistencia', ...rows.map((row) => `${row.attendance_date},Registrada`)].join('\r\n');
+    const csv = ['Fecha,Asistencia,Línea', ...rows.map((row) => `${row.attendance_date},Registrada,${row.line_number ? `Línea ${row.line_number}` : ''}`)].join('\r\n');
     const url = URL.createObjectURL(new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' }));
     const link = document.createElement('a'); link.href = url; link.download = 'mi-reporte-de-asistencia.csv'; link.click(); URL.revokeObjectURL(url);
   }
@@ -183,7 +185,7 @@ export class App implements OnInit, OnDestroy {
     this.staff.set((result.data ?? []) as StaffMember[]);
     if (this.session()) {
       const { data: attendance } = await this.auth.client.from('attendance')
-        .select('id,staff_id,attendance_date').eq('attendance_date', this.attendanceDate());
+        .select('id,staff_id,attendance_date,line_number').eq('attendance_date', this.attendanceDate());
       this.attendance.set((attendance ?? []) as AttendanceRecord[]);
     } else this.attendance.set([]);
     this.loadingRoster.set(false);
@@ -203,8 +205,11 @@ export class App implements OnInit, OnDestroy {
     this.attendance.set([]);
   }
 
-  async registerAttendance(member: StaffMember): Promise<void> {
+  async registerAttendance(member: StaffMember, lineNumber: number): Promise<void> {
     if (!this.auth.client || !this.session()) return;
+    if (!Number.isInteger(lineNumber) || lineNumber < 1 || lineNumber > 12) {
+      this.error.set('Selecciona una línea del 1 al 12.'); return;
+    }
     if (!this.isAdmin() && member.id !== this.ownStaffId()) {
       this.error.set('Solo puedes registrar tu propia asistencia.'); return;
     }
@@ -212,15 +217,24 @@ export class App implements OnInit, OnDestroy {
     const { error } = await this.auth.client.from('attendance').insert({
       staff_id: member.id,
       attendance_date: this.attendanceDate(),
+      line_number: lineNumber,
       recorded_by: this.session()!.user.id,
     });
     this.savingAttendance.set(null);
     if (error) { this.error.set(error.code === '23505' ? 'La asistencia de esta persona ya fue registrada hoy.' : error.message); return; }
-    this.attendance.update((rows) => [...rows, { id: member.id, staff_id: member.id, attendance_date: this.attendanceDate() }]);
-    this.message.set(`Asistencia registrada para ${member.full_name}.`);
+    this.attendance.update((rows) => [...rows, { id: member.id, staff_id: member.id, attendance_date: this.attendanceDate(), line_number: lineNumber }]);
+    this.selectingAttendanceFor.set(null);
+    this.message.set(`Asistencia registrada para ${member.full_name} en la Línea ${lineNumber}.`);
   }
 
+  openLineSelection(member: StaffMember): void {
+    this.selectingAttendanceFor.set(member.id); this.error.set(''); this.message.set('');
+  }
+
+  cancelLineSelection(): void { this.selectingAttendanceFor.set(null); }
+
   hasAttendance(staffId: string): boolean { return this.attendance().some((row) => row.staff_id === staffId); }
+  attendanceLine(staffId: string): number | null { return this.attendance().find((row) => row.staff_id === staffId)?.line_number ?? null; }
   hasReportAttendance(staffId: string): boolean { return this.attendanceReport().some((row) => row.staff_id === staffId); }
   reportRecord(staffId: string): AttendanceRecord | undefined { return this.attendanceReport().find((row) => row.staff_id === staffId); }
   attendanceCount(): number { return this.attendanceReport().length; }
@@ -494,7 +508,7 @@ export class App implements OnInit, OnDestroy {
   private async loadAttendanceReport(): Promise<void> {
     if (!this.auth.client) return;
     const { data, error } = await this.auth.client.from('attendance')
-      .select('id,staff_id,attendance_date,recorded_by,created_at')
+      .select('id,staff_id,attendance_date,line_number,recorded_by,created_at')
       .eq('attendance_date', this.attendanceDate())
       .order('created_at', { ascending: true });
     if (error) { this.error.set(error.message); return; }
@@ -518,7 +532,7 @@ export class App implements OnInit, OnDestroy {
     const pageSize = 1000;
     const records: AttendanceRecord[] = [];
     for (let offset = 0; ; offset += pageSize) {
-      let query = this.auth.client.from('attendance').select('id,staff_id,attendance_date,created_at')
+      let query = this.auth.client.from('attendance').select('id,staff_id,attendance_date,line_number,created_at')
         .eq('staff_id', this.ownStaffId()!).order('attendance_date', { ascending: false }).range(offset, offset + pageSize - 1);
       if (this.tab() === 'report') {
         if (this.historyStart()) query = query.gte('attendance_date', this.historyStart());
