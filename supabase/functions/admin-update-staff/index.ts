@@ -28,76 +28,81 @@ Deno.serve(async (request: Request) => {
 
   let body: Record<string, unknown>;
   try { body = await request.json(); } catch { return json({ error: 'Revisa los datos ingresados.' }, 400); }
-  const action = body.action === 'set_active' ? 'set_active' : 'update';
   const staffId = typeof body.staff_id === 'string' ? body.staff_id : '';
-  if (!staffId) return json({ error: 'No se indic? a la persona.' }, 400);
+  if (!staffId) return json({ error: 'No se indico a la persona.' }, 400);
   const { data: current, error: currentError } = await adminClient.from('staff')
-    .select('id,auth_user_id,email').eq('id', staffId).maybeSingle();
-  if (currentError || !current) return json({ error: 'No se encontr? a la persona.' }, 404);
-  const active = body.active === true;
-  if (action === 'set_active') {
+    .select('id,auth_user_id,email,contact_email').eq('id', staffId).maybeSingle();
+  if (currentError || !current) return json({ error: 'No se encontro a la persona.' }, 404);
+
+  if (body.action === 'set_active') {
     if (typeof body.active !== 'boolean') return json({ error: 'Indica el estado de acceso.' }, 400);
     if (current.auth_user_id) {
       const { error: authUpdateError } = await adminClient.auth.admin.updateUserById(current.auth_user_id, {
-        ban_duration: active ? 'none' : '876000h',
+        ban_duration: body.active ? 'none' : '876000h',
       });
       if (authUpdateError) return json({ error: `No se pudo actualizar el acceso: ${authUpdateError.message}` }, 400);
     }
-    const { error: statusError } = await userClient.from('staff').update({ active }).eq('id', staffId);
+    const { error: statusError } = await userClient.from('staff').update({ active: body.active }).eq('id', staffId);
     if (statusError) return json({ error: statusError.message }, 400);
     return json({ ok: true, access_linked: Boolean(current.auth_user_id) });
   }
+
   const firstName = typeof body.first_name === 'string' ? body.first_name.trim() : '';
   const lastName = typeof body.last_name === 'string' ? body.last_name.trim() : '';
   const dni = typeof body.dni === 'string' ? body.dni.trim() : '';
   const birthDate = typeof body.birth_date === 'string' ? body.birth_date : '';
   const companyId = typeof body.company_id === 'string' ? body.company_id : '';
-  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+  const contactEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
   const shift = Number(body.shift);
+  const active = body.active === true;
   const today = new Date().toISOString().slice(0, 10);
-  if (firstName.length < 1 || firstName.length > 80 || lastName.length < 1 || lastName.length > 120) return json({ error: 'Revisa los nombres y apellidos.' }, 400);
-  if (!/^\d{8}$/.test(dni)) return json({ error: 'El DNI debe tener 8 dígitos.' }, 400);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(birthDate) || birthDate > today) return json({ error: 'Ingresa una fecha de nacimiento válida.' }, 400);
-  if (!Number.isInteger(shift) || shift < 1 || shift > 3) return json({ error: 'Selecciona un turno válido.' }, 400);
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: 'Ingresa un correo válido.' }, 400);
+  if (firstName.length < 1 || firstName.length > 80 || lastName.length > 120) return json({ error: 'Revisa los nombres ingresados.' }, 400);
+  if (dni && !/^\d{8}$/.test(dni)) return json({ error: 'El DNI debe tener 8 digitos.' }, 400);
+  if (birthDate && (!/^\d{4}-\d{2}-\d{2}$/.test(birthDate) || birthDate > today)) return json({ error: 'Ingresa una fecha de nacimiento valida.' }, 400);
+  if (!Number.isInteger(shift) || shift < 1 || shift > 3) return json({ error: 'Selecciona un turno valido.' }, 400);
+  if (contactEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) return json({ error: 'Ingresa un correo valido.' }, 400);
+  if (!companyId) return json({ error: 'Selecciona una empresa contratada activa.' }, 400);
 
-  const { data: current, error: currentError } = await adminClient.from('staff')
-    .select('id,auth_user_id,email').eq('id', staffId).maybeSingle();
-  if (currentError || !current) return json({ error: 'No se encontró a la persona.' }, 404);
-  const [{ data: sameDni }, { data: sameEmail }] = await Promise.all([
-    adminClient.from('staff').select('id').eq('dni', dni).neq('id', staffId).maybeSingle(),
-    adminClient.from('staff').select('id').ilike('email', email).neq('id', staffId).maybeSingle(),
-  ]);
-  if (sameDni || sameEmail) return json({ error: 'El DNI o el correo ya está registrado.' }, 409);
+  if (dni) {
+    const { data: duplicateDni } = await adminClient.from('staff').select('id').eq('dni', dni).neq('id', staffId).maybeSingle();
+    if (duplicateDni) return json({ error: 'El DNI ya esta registrado.' }, 409);
+  }
+  if (contactEmail) {
+    const { data: duplicateEmail } = await adminClient.from('staff').select('id').ilike('contact_email', contactEmail).neq('id', staffId).maybeSingle();
+    if (duplicateEmail) return json({ error: 'El correo ya esta registrado.' }, 409);
+  }
   const { data: company, error: companyError } = await adminClient.from('companies')
     .select('id,name').eq('id', companyId).eq('active', true).maybeSingle();
   if (companyError || !company) return json({ error: 'Selecciona una empresa contratada activa.' }, 400);
 
+  const fullName = `${firstName} ${lastName}`.trim();
+  const loginEmail = contactEmail || current.email;
   if (current.auth_user_id) {
     const { error: authUpdateError } = await adminClient.auth.admin.updateUserById(current.auth_user_id, {
-      email,
-      email_confirm: true,
+      email: loginEmail,
+      ...(contactEmail ? { email_confirm: true } : {}),
       ban_duration: active ? 'none' : '876000h',
-      user_metadata: { full_name: `${firstName} ${lastName}` },
+      user_metadata: { full_name: fullName },
     });
     if (authUpdateError) return json({ error: `No se pudo actualizar el acceso: ${authUpdateError.message}` }, 400);
+    await adminClient.from('profiles').update({ full_name: fullName }).eq('id', current.auth_user_id);
   }
-  await adminClient.from('profiles').update({ full_name: `${firstName} ${lastName}` }).eq('id', current.auth_user_id);
 
   const { error: updateError } = await userClient.from('staff').update({
-    full_name: `${firstName} ${lastName}`,
+    full_name: fullName,
     first_name: firstName,
-    last_name: lastName,
-    dni,
-    birth_date: birthDate,
+    last_name: lastName || null,
+    dni: dni || null,
+    birth_date: birthDate || null,
     company: company.name,
     company_id: company.id,
-    email,
+    email: loginEmail,
+    contact_email: contactEmail || null,
     shift,
     active,
   }).eq('id', staffId);
   if (updateError) {
-    if (updateError.code === '23505') return json({ error: 'El DNI o el correo ya está registrado.' }, 409);
+    if (updateError.code === '23505') return json({ error: 'El DNI o el correo ya esta registrado.' }, 409);
     return json({ error: updateError.message }, 400);
   }
   return json({ ok: true });

@@ -88,12 +88,13 @@ create table if not exists public.staff (
   id uuid primary key default gen_random_uuid(),
   full_name text not null check (length(full_name) between 2 and 160),
   first_name text not null check (length(first_name) between 1 and 80),
-  last_name text not null check (length(last_name) between 1 and 120),
-  dni text not null unique check (dni ~ '^[0-9]{8}$'),
-  birth_date date not null,
+  last_name text check (last_name is null or length(last_name) between 1 and 120),
+  dni text unique check (dni is null or dni ~ '^[0-9]{8}$'),
+  birth_date date,
   company text not null check (length(company) between 1 and 160),
   company_id uuid references public.companies(id) on delete restrict,
   email text not null,
+  contact_email text,
   login_id text not null,
   auth_user_id uuid unique references auth.users(id) on delete set null,
   shift smallint not null check (shift between 1 and 3),
@@ -108,11 +109,18 @@ alter table public.staff add column if not exists birth_date date;
 alter table public.staff add column if not exists company text;
 alter table public.staff add column if not exists company_id uuid references public.companies(id) on delete restrict;
 alter table public.staff add column if not exists email text;
+alter table public.staff add column if not exists contact_email text;
 alter table public.staff add column if not exists login_id text;
 alter table public.staff add column if not exists auth_user_id uuid references auth.users(id) on delete set null;
+alter table public.staff alter column last_name drop not null;
+alter table public.staff alter column dni drop not null;
+alter table public.staff alter column birth_date drop not null;
+update public.staff set contact_email = email
+  where contact_email is null and email is not null and email not like '%@acceso.arca-continental.invalid';
 create unique index if not exists staff_dni_unique on public.staff (dni) where dni is not null;
 create unique index if not exists staff_login_id_unique on public.staff (login_id) where login_id is not null;
 create unique index if not exists staff_email_unique on public.staff (lower(email)) where email is not null;
+create unique index if not exists staff_contact_email_unique on public.staff (lower(contact_email)) where contact_email is not null;
 create unique index if not exists staff_auth_user_unique on public.staff (auth_user_id) where auth_user_id is not null;
 alter table public.staff enable row level security;
 drop policy if exists "Authenticated users can read active staff" on public.staff;
@@ -159,7 +167,7 @@ create or replace view public.staff_roster with (security_barrier = true) as
 drop view if exists public.staff_admin_directory;
 create or replace view public.staff_admin_directory with (security_barrier = true) as
   select s.id, s.full_name, s.first_name, s.last_name, s.dni, s.birth_date,
-    coalesce(c.name, s.company) as company, s.company_id, s.shift, s.email, s.login_id, s.active
+    coalesce(c.name, s.company) as company, s.company_id, s.shift, s.contact_email as email, s.login_id, s.active
   from public.staff s left join public.companies c on c.id = s.company_id
   where public.is_platform_admin();
 revoke all on public.staff from anon, authenticated;

@@ -34,15 +34,15 @@ Deno.serve(async (request: Request) => {
   const birthDate = typeof body.birth_date === 'string' ? body.birth_date : '';
   const companyId = typeof body.company_id === 'string' ? body.company_id : '';
   const shift = Number(body.shift);
-  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
-  const password = typeof body.password === 'string' ? body.password : '';
+  const contactEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+  const pin = typeof body.pin === 'string' ? body.pin : '';
   const today = new Date().toISOString().slice(0, 10);
-  if (firstName.length < 1 || firstName.length > 80 || lastName.length < 1 || lastName.length > 120) return json({ error: 'Revisa los nombres y apellidos.' }, 400);
-  if (!/^\d{8}$/.test(dni)) return json({ error: 'El DNI debe tener 8 dígitos.' }, 400);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(birthDate) || birthDate > today) return json({ error: 'Ingresa una fecha de nacimiento válida.' }, 400);
-  if (!Number.isInteger(shift) || shift < 1 || shift > 3) return json({ error: 'Selecciona un turno válido.' }, 400);
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: 'Ingresa un correo válido.' }, 400);
-  if (password.length < 8) return json({ error: 'La contraseña inicial debe tener al menos 8 caracteres.' }, 400);
+  if (firstName.length < 1 || firstName.length > 80 || lastName.length > 120) return json({ error: 'Revisa los nombres ingresados.' }, 400);
+  if (dni && !/^\d{8}$/.test(dni)) return json({ error: 'El DNI debe tener 8 digitos.' }, 400);
+  if (birthDate && (!/^\d{4}-\d{2}-\d{2}$/.test(birthDate) || birthDate > today)) return json({ error: 'Ingresa una fecha de nacimiento valida.' }, 400);
+  if (!Number.isInteger(shift) || shift < 1 || shift > 3) return json({ error: 'Selecciona un turno valido.' }, 400);
+  if (contactEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) return json({ error: 'Ingresa un correo valido.' }, 400);
+  if (!/^\d{6}$/.test(pin)) return json({ error: 'El PIN debe tener exactamente 6 numeros.' }, 400);
 
   const { data: company, error: companyError } = await adminClient.from('companies')
     .select('id,name').eq('id', companyId).eq('active', true).maybeSingle();
@@ -58,10 +58,11 @@ Deno.serve(async (request: Request) => {
   }
   if (!loginId) return json({ error: 'No se pudo generar un ID único. Inténtalo de nuevo.' }, 500);
 
-  const fullName = `${firstName} ${lastName}`;
+  const fullName = `${firstName} ${lastName}`.trim();
+  const email = contactEmail || `${loginId.toLowerCase()}@acceso.arca-continental.invalid`;
   const { data: created, error: createError } = await adminClient.auth.admin.createUser({
     email,
-    password,
+    password: pin,
     email_confirm: true,
     user_metadata: { full_name: fullName, login_id: loginId, must_set_password: true },
   });
@@ -76,6 +77,7 @@ Deno.serve(async (request: Request) => {
     company: company.name,
     company_id: company.id,
     email,
+    contact_email: contactEmail || null,
     login_id: loginId,
     auth_user_id: created.user.id,
     shift,
@@ -86,5 +88,5 @@ Deno.serve(async (request: Request) => {
     return json({ error: staffError.message }, 400);
   }
 
-  return json({ login_id: loginId, email });
+  return json({ login_id: loginId, email: contactEmail || null });
 });

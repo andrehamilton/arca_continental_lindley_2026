@@ -22,6 +22,8 @@ supabase functions deploy admin-create-staff
 supabase functions deploy resolve-staff-login
 supabase functions deploy admin-update-staff
 
+To create an employee account, only the name, company, six-digit numeric PIN, and shift are required. Surname, DNI, birth date, and contact email are optional. If no email is supplied, the person signs in with the generated ID and PIN, then sets a personal password on first access.
+
 In **Personal por turno**, administrators can edit employee details, enable or disable access, and change shifts. Shift changes are recorded in `staff_shift_history` and shown in the employee history. Re-run `supabase/schema.sql` after applying schema changes, then deploy `admin-update-staff`.
 ```
 

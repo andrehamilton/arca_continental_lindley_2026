@@ -175,7 +175,7 @@ export class App implements OnInit, OnDestroy {
     const company = this.companies().find((item) => item.id === this.selectedCompanyId());
     if (!company) { this.error.set('Selecciona una empresa contratada.'); return; }
     this.busy.set(true); this.error.set(''); this.message.set(''); this.staffCreated.set(null);
-    const accountEmail = this.staffEmail().trim();
+    const contactEmail = this.staffEmail().trim();
     const { data, error } = await this.auth.client.functions.invoke('admin-create-staff', { body: {
       first_name: this.staffName().trim(),
       last_name: this.staffLastName().trim(),
@@ -183,8 +183,8 @@ export class App implements OnInit, OnDestroy {
       birth_date: this.staffBirthDate(),
       company_id: company.id,
       shift: this.staffShift(),
-      email: accountEmail,
-      password: this.staffPassword(),
+      email: contactEmail,
+      pin: this.staffPassword(),
     } });
     this.busy.set(false);
     if (error) {
@@ -196,7 +196,7 @@ export class App implements OnInit, OnDestroy {
     }
     if (!data?.login_id) { this.error.set('No se pudo generar el ID de acceso.'); return; }
     this.staffName.set(''); this.staffLastName.set(''); this.staffDni.set(''); this.staffBirthDate.set(''); this.staffEmail.set(''); this.staffPassword.set('');
-    this.staffCreated.set({ loginId: data.login_id, email: accountEmail });
+    this.staffCreated.set({ loginId: data.login_id, email: contactEmail });
     await this.loadStaff();
   }
 
