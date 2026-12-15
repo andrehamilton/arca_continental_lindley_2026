@@ -62,7 +62,7 @@ Deno.serve(async (request: Request) => {
   for (let attempt = 0; attempt < 40; attempt++) {
     const random = new Uint16Array(1);
     crypto.getRandomValues(random);
-    const candidate = `ACL-${surnameInitials}-${givenNameInitials}-${100 + (random[0] % 900)}`;
+    const candidate = `ACL-${surnameInitials}${givenNameInitials}${100 + (random[0] % 900)}`;
     const { data: existing } = await adminClient.from('staff').select('id').eq('login_id', candidate).maybeSingle();
     if (!existing) { loginId = candidate; break; }
   }

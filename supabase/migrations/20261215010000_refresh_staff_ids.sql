@@ -18,7 +18,7 @@ begin
     select id, first_name, last_name, login_id, auth_user_id
     from public.staff
     where auth_user_id is not null
-      and (login_id is null or login_id !~ '^ACL-[A-Z]{2}-[A-Z]{2}-[0-9]{3}$')
+      and (login_id is null or login_id !~ '^ACL-[A-Z]{4}[0-9]{3}$')
   loop
     normalized_surname := translate(
       lower(coalesce(nullif(trim(staff_row.last_name), ''), staff_row.first_name)),
@@ -54,7 +54,7 @@ begin
     candidate := null;
     for attempts in 1..1000 loop
       number_part := 100 + floor(random() * 900)::integer;
-      candidate := 'ACL-' || surname_code || '-' || given_code || '-' || number_part::text;
+      candidate := 'ACL-' || surname_code || given_code || number_part::text;
       exit when not exists (select 1 from public.staff where login_id = candidate and id <> staff_row.id);
       candidate := null;
     end loop;
