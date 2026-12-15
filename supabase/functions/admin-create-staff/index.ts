@@ -67,7 +67,7 @@ Deno.serve(async (request: Request) => {
   });
   if (createError || !created.user) return json({ error: createError?.message ?? 'No se pudo crear la cuenta.' }, 400);
 
-  const { error: staffError } = await adminClient.from('staff').insert({
+  const { error: staffError } = await userClient.from('staff').insert({
     full_name: fullName,
     first_name: firstName,
     last_name: lastName,
