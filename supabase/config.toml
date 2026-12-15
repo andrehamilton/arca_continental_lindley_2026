@@ -1,2 +1,11 @@
+[functions.admin-create-staff]
+verify_jwt = false
+
+[functions.admin-create-user]
+verify_jwt = false
+
+[functions.admin-update-staff]
+verify_jwt = false
+
 [functions.resolve-staff-login]
 verify_jwt = false
