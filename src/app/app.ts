@@ -8,6 +8,7 @@ interface Bulletin { id: string; title: string; body: string; progress: number; 
 interface ServiceItem { id: string; name: string; description: string; active: boolean; }
 interface StaffMember { id: string; full_name: string; first_name: string | null; last_name: string | null; dni: string | null; birth_date: string | null; company: string | null; company_id: string | null; email: string | null; login_id: string | null; shift: number; active: boolean; }
 interface AttendanceRecord { id: string; staff_id: string; attendance_date: string; recorded_by?: string; created_at?: string; }
+interface OwnStaffProfile { first_name: string; last_name: string | null; dni: string | null; birth_date: string | null; contact_email: string | null; }
 interface ShiftChange { id: string; previous_shift: number; new_shift: number; changed_at: string; changed_by_name: string; }
 interface Company { id: string; name: string; active: boolean; }
 
@@ -41,6 +42,17 @@ export class App implements OnInit, OnDestroy {
   readonly attendance = signal<AttendanceRecord[]>([]);
   readonly loadingRoster = signal(false);
   readonly attendanceReport = signal<AttendanceRecord[]>([]);
+  readonly ownAttendanceHistory = signal<AttendanceRecord[]>([]);
+  readonly historyStart = signal('');
+  readonly historyEnd = signal(this.localDate());
+  readonly ownProfile = signal<OwnStaffProfile | null>(null);
+  readonly profileFirstName = signal('');
+  readonly profileLastName = signal('');
+  readonly profileDni = signal('');
+  readonly profileBirthDate = signal('');
+  readonly profileEmail = signal('');
+  readonly newPassword = signal('');
+  readonly confirmPassword = signal('');
   readonly shiftHistory = signal<ShiftChange[]>([]);
   readonly historyStaffId = signal<string | null>(null);
   readonly selectedShift = signal<number | null>(null);
@@ -66,7 +78,7 @@ export class App implements OnInit, OnDestroy {
   readonly todayDate = this.localDate();
   readonly attendanceDate = signal(this.todayDate);
   readonly userCount = signal(0);
-  readonly tab = signal<'overview' | 'users' | 'updates' | 'services' | 'personnel' | 'attendance'>('overview');
+  readonly tab = signal<'overview' | 'users' | 'updates' | 'services' | 'personnel' | 'attendance' | 'my-attendance' | 'report' | 'information'>('overview');
   readonly inviteEmail = signal('');
   readonly inviteName = signal('');
   readonly updateTitle = signal('');
@@ -106,9 +118,55 @@ export class App implements OnInit, OnDestroy {
   inputValue(event: Event): string { return (event.target as HTMLInputElement).value; }
   numberValue(event: Event): number { return Number((event.target as HTMLInputElement).value); }
   activeService(service: ServiceItem): boolean { return service.active; }
-  setTab(value: 'overview' | 'users' | 'updates' | 'services' | 'personnel' | 'attendance'): void {
+  setTab(value: 'overview' | 'users' | 'updates' | 'services' | 'personnel' | 'attendance' | 'my-attendance' | 'report' | 'information'): void {
     this.tab.set(value); this.error.set(''); this.message.set('');
     if (value === 'attendance') void this.loadAttendanceReport();
+    if (value === 'my-attendance' || value === 'report') void this.loadOwnAttendanceHistory();
+    if (value === 'information') void this.loadOwnProfile();
+  }
+
+  ownHistory(): AttendanceRecord[] {
+    return this.ownAttendanceHistory().filter((record) =>
+      (!this.historyStart() || record.attendance_date >= this.historyStart()) &&
+      (!this.historyEnd() || record.attendance_date <= this.historyEnd()));
+  }
+
+  async saveOwnProfile(event: Event): Promise<void> {
+    event.preventDefault();
+    if (!this.auth.client) return;
+    this.busy.set(true); this.error.set(''); this.message.set('');
+    const { error } = await this.auth.client.rpc('update_my_staff_profile', {
+      p_first_name: this.profileFirstName().trim(),
+      p_last_name: this.profileLastName().trim(),
+      p_dni: this.profileDni().trim(),
+      p_birth_date: this.profileBirthDate() || null,
+      p_contact_email: this.profileEmail().trim(),
+    });
+    if (error) { this.busy.set(false); this.error.set(error.message); return; }
+    const fullName = `${this.profileFirstName().trim()} ${this.profileLastName().trim()}`.trim();
+    const { error: authError } = await this.auth.client.auth.updateUser({ data: { ...this.session()?.user.user_metadata, full_name: fullName } });
+    if (authError) { this.busy.set(false); this.error.set(authError.message); return; }
+    this.ownProfile.set({ first_name: this.profileFirstName().trim(), last_name: this.profileLastName().trim() || null, dni: this.profileDni().trim() || null, birth_date: this.profileBirthDate() || null, contact_email: this.profileEmail().trim() || null });
+    this.busy.set(false); this.message.set('Tus datos se actualizaron correctamente.');
+  }
+
+  async changeOwnPassword(event: Event): Promise<void> {
+    event.preventDefault();
+    if (!this.auth.client) return;
+    if (this.newPassword().length < 8) { this.error.set('La contraseña debe tener al menos 8 caracteres.'); return; }
+    if (this.newPassword() !== this.confirmPassword()) { this.error.set('Las contraseñas no coinciden.'); return; }
+    this.busy.set(true); this.error.set(''); this.message.set('');
+    const { error } = await this.auth.client.auth.updateUser({ password: this.newPassword() });
+    this.busy.set(false);
+    if (error) { this.error.set(error.message); return; }
+    this.newPassword.set(''); this.confirmPassword.set(''); this.message.set('Tu contraseña se cambió correctamente.');
+  }
+
+  async downloadOwnReport(): Promise<void> {
+    const rows = this.ownHistory();
+    const csv = ['Fecha,Asistencia', ...rows.map((row) => `${row.attendance_date},Registrada`)].join('\r\n');
+    const url = URL.createObjectURL(new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' }));
+    const link = document.createElement('a'); link.href = url; link.download = 'mi-reporte-de-asistencia.csv'; link.click(); URL.revokeObjectURL(url);
   }
 
   async selectShift(value: number): Promise<void> {
@@ -435,6 +493,45 @@ export class App implements OnInit, OnDestroy {
       .order('created_at', { ascending: true });
     if (error) { this.error.set(error.message); return; }
     this.attendanceReport.set((data ?? []) as AttendanceRecord[]);
+  }
+
+  private async loadOwnProfile(): Promise<void> {
+    if (!this.auth.client || !this.session()) return;
+    const { data, error } = await this.auth.client.from('my_staff_profile')
+      .select('first_name,last_name,dni,birth_date,contact_email').maybeSingle();
+    if (error || !data) { this.error.set(error?.message ?? 'No se encontró tu ficha de personal.'); return; }
+    const profile = data as OwnStaffProfile;
+    this.ownProfile.set(profile);
+    this.profileFirstName.set(profile.first_name ?? ''); this.profileLastName.set(profile.last_name ?? '');
+    this.profileDni.set(profile.dni ?? ''); this.profileBirthDate.set(profile.birth_date ?? '');
+    this.profileEmail.set(profile.contact_email ?? '');
+  }
+
+  private async loadOwnAttendanceHistory(): Promise<void> {
+    if (!this.auth.client || !this.ownStaffId()) return;
+    const pageSize = 1000;
+    const records: AttendanceRecord[] = [];
+    for (let offset = 0; ; offset += pageSize) {
+      let query = this.auth.client.from('attendance').select('id,staff_id,attendance_date,created_at')
+        .eq('staff_id', this.ownStaffId()!).order('attendance_date', { ascending: false }).range(offset, offset + pageSize - 1);
+      if (this.tab() === 'report') {
+        if (this.historyStart()) query = query.gte('attendance_date', this.historyStart());
+        if (this.historyEnd()) query = query.lte('attendance_date', this.historyEnd());
+      }
+      const { data, error } = await query;
+      if (error) { this.error.set(error.message); return; }
+      records.push(...(data ?? []) as AttendanceRecord[]);
+      if (!data || data.length < pageSize) break;
+    }
+    this.ownAttendanceHistory.set(records);
+  }
+
+  async filterOwnHistory(): Promise<void> {
+    if (this.historyStart() && this.historyEnd() && this.historyStart() > this.historyEnd()) {
+      this.error.set('La fecha inicial debe ser anterior a la fecha final.'); return;
+    }
+    this.error.set('');
+    await this.loadOwnAttendanceHistory();
   }
 
   async changeAttendanceDate(event: Event): Promise<void> {
