@@ -164,6 +164,11 @@ create trigger staff_shift_change_history after update of shift on public.staff
 -- Keep personal identifiers and birth dates out of the roster available to users.
 create or replace view public.staff_roster with (security_barrier = true) as
   select id, full_name, shift from public.staff where active;
+create or replace view public.my_staff_roster with (security_barrier = true) as
+  select id, full_name, shift from public.staff
+  where active and auth_user_id = (select auth.uid());
+revoke all on public.my_staff_roster from anon, public;
+grant select on public.my_staff_roster to authenticated;
 drop view if exists public.staff_admin_directory;
 create or replace view public.staff_admin_directory with (security_barrier = true) as
   select s.id, s.full_name, s.first_name, s.last_name, s.dni, s.birth_date,
@@ -186,12 +191,28 @@ create table if not exists public.attendance (
   unique (staff_id, attendance_date)
 );
 alter table public.attendance enable row level security;
+
+create or replace function public.owns_active_staff_member(target_staff_id uuid)
+returns boolean language sql stable security definer set search_path = ''
+as $$ select exists (
+  select 1 from public.staff
+  where id = target_staff_id and auth_user_id = (select auth.uid()) and active
+); $$;
+revoke all on function public.owns_active_staff_member(uuid) from public, anon;
+grant execute on function public.owns_active_staff_member(uuid) to authenticated;
+
 drop policy if exists "Authenticated users can read attendance" on public.attendance;
-create policy "Authenticated users can read attendance" on public.attendance
-  for select to authenticated using (true);
+drop policy if exists "Users can read own attendance" on public.attendance;
+create policy "Users can read own attendance" on public.attendance
+  for select to authenticated using (
+    (select public.is_platform_admin()) or (select public.owns_active_staff_member(staff_id))
+  );
 drop policy if exists "Users can register attendance" on public.attendance;
 create policy "Users can register attendance" on public.attendance
-  for insert to authenticated with check ((select auth.uid()) = recorded_by);
+  for insert to authenticated with check (
+    (select auth.uid()) = recorded_by
+    and ((select public.is_platform_admin()) or (select public.owns_active_staff_member(staff_id)))
+  );
 drop policy if exists "Admins can manage attendance" on public.attendance;
 create policy "Admins can manage attendance" on public.attendance
   for all to authenticated using ((select public.is_platform_admin())) with check ((select public.is_platform_admin()));

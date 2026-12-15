@@ -35,7 +35,7 @@ Las funciones usan `SUPABASE_URL`, `SUPABASE_ANON_KEY` y `SUPABASE_SERVICE_ROLE_
 
 - Cuentas: el administrador puede invitar usuarios o crear cuentas para el personal con correo y contraseña inicial. Cada cuenta de personal recibe un ID aleatorio único y puede iniciar sesión con ese ID o con su correo.
 - Personal: el administrador registra nombres, apellidos, DNI, fecha de nacimiento, empresa y turno. El DNI, la fecha de nacimiento, el correo y el ID solo se muestran en la vista administrativa.
-- Panel de usuario: muestra los turnos 1, 2 y 3 con sus horarios. Al seleccionar un turno, permite registrar asistencia para el personal asignado.
+- Panel de usuario: cada persona solo ve su turno y puede registrar su propia asistencia; la base de datos rechaza registros para otros miembros.
 - Asistencia: el administrador puede consultar por fecha, turno y persona quién registró asistencia y quién está pendiente.
 - Empresas: el administrador mantiene el catálogo de empresas contratadas. El formulario de personal muestra las empresas activas; las empresas se pueden desactivar sin borrar los registros asociados.
 - Servicios y avances: el administrador puede mantener los servicios, suspenderlos o reactivarlos, publicar novedades y actualizar el progreso.

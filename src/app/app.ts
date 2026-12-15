@@ -44,6 +44,8 @@ export class App implements OnInit, OnDestroy {
   readonly shiftHistory = signal<ShiftChange[]>([]);
   readonly historyStaffId = signal<string | null>(null);
   readonly selectedShift = signal<number | null>(null);
+  readonly ownStaffId = signal<string | null>(null);
+  readonly ownShift = signal<number | null>(null);
   readonly staffName = signal('');
   readonly staffLastName = signal('');
   readonly staffDni = signal('');
@@ -85,7 +87,10 @@ export class App implements OnInit, OnDestroy {
       if (session) {
         this.needsPassword.set(session.user.user_metadata['must_set_password'] === true);
         globalThis.setTimeout(() => void this.loadWorkspace(session), 0);
-      } else { this.role.set('user'); this.needsPassword.set(false); this.announcements.set([]); this.services.set([]); }
+      } else {
+        this.role.set('user'); this.needsPassword.set(false); this.announcements.set([]); this.services.set([]);
+        this.ownStaffId.set(null); this.ownShift.set(null); this.staff.set([]); this.attendance.set([]);
+      }
     });
     this.authSubscription = data.subscription;
     const { data: sessionData } = await this.auth.client.auth.getSession();
@@ -107,11 +112,13 @@ export class App implements OnInit, OnDestroy {
   }
 
   async selectShift(value: number): Promise<void> {
+    if (this.session() && !this.isAdmin() && this.ownShift() !== value) return;
     this.selectedShift.set(value); this.error.set(''); this.message.set('');
     if (!this.auth.client) return;
     this.loadingRoster.set(true); this.rosterError.set('');
-    const result = await this.auth.client.from('staff_roster')
-      .select('id,full_name,shift').eq('shift', value).order('full_name');
+    const result = this.session() && !this.isAdmin()
+      ? await this.auth.client.from('my_staff_roster').select('id,full_name,shift').eq('shift', value)
+      : await this.auth.client.from('staff_roster').select('id,full_name,shift').eq('shift', value).order('full_name');
     if (result.error) this.rosterError.set('No se pudo cargar el listado de personal. Verifica que el esquema de Supabase esté actualizado.');
     this.staff.set((result.data ?? []) as StaffMember[]);
     if (this.session()) {
@@ -138,6 +145,9 @@ export class App implements OnInit, OnDestroy {
 
   async registerAttendance(member: StaffMember): Promise<void> {
     if (!this.auth.client || !this.session()) return;
+    if (!this.isAdmin() && member.id !== this.ownStaffId()) {
+      this.error.set('Solo puedes registrar tu propia asistencia.'); return;
+    }
     this.savingAttendance.set(member.id); this.error.set(''); this.message.set('');
     const { error } = await this.auth.client.from('attendance').insert({
       staff_id: member.id,
@@ -379,7 +389,16 @@ export class App implements OnInit, OnDestroy {
     if (!this.auth.client) return;
     const { data: profile } = await this.auth.client.from('profiles').select('role').eq('id', session.user.id).maybeSingle();
     this.role.set(profile?.role === 'admin' ? 'admin' : 'user');
-    if (profile?.role === 'user' && this.selectedShift() !== null) await this.selectShift(this.selectedShift()!);
+    if (profile?.role === 'user') {
+      const { data: ownStaff } = await this.auth.client.from('my_staff_roster').select('id,full_name,shift').maybeSingle();
+      this.ownStaffId.set(ownStaff?.id ?? null);
+      this.ownShift.set(ownStaff?.shift ?? null);
+      if (ownStaff) await this.selectShift(ownStaff.shift);
+      else {
+        this.selectedShift.set(null); this.staff.set([]);
+        this.rosterError.set('Tu cuenta no está vinculada a un registro de personal. Contacta al administrador.');
+      }
+    } else { this.ownStaffId.set(null); this.ownShift.set(null); }
     const [announcementResult, serviceResult] = await Promise.all([
       this.auth.client.from('announcements').select('id,title,body,progress,created_at').order('created_at', { ascending: false }).limit(8),
       this.auth.client.from('platform_services').select('id,name,description,active').order('created_at', { ascending: true }),
