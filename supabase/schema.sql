@@ -123,14 +123,45 @@ drop policy if exists "Admins can manage staff" on public.staff;
 create policy "Admins can manage staff" on public.staff
   for all to authenticated using ((select public.is_platform_admin())) with check ((select public.is_platform_admin()));
 
+create table if not exists public.staff_shift_history (
+  id uuid primary key default gen_random_uuid(),
+  staff_id uuid not null references public.staff(id) on delete cascade,
+  previous_shift smallint not null check (previous_shift between 1 and 3),
+  new_shift smallint not null check (new_shift between 1 and 3),
+  changed_by uuid references public.profiles(id) on delete set null,
+  changed_by_name text not null default 'Administrador',
+  changed_at timestamptz not null default now()
+);
+alter table public.staff_shift_history enable row level security;
+drop policy if exists "Admins can read staff shift history" on public.staff_shift_history;
+create policy "Admins can read staff shift history" on public.staff_shift_history
+  for select to authenticated using ((select public.is_platform_admin()));
+revoke all on public.staff_shift_history from anon, public;
+grant select on public.staff_shift_history to authenticated;
+
+create or replace function public.record_staff_shift_change()
+returns trigger language plpgsql security definer set search_path = ''
+as $$ declare actor_name text; begin
+  if old.shift is distinct from new.shift then
+    select full_name into actor_name from public.profiles where id = (select auth.uid());
+    insert into public.staff_shift_history (staff_id, previous_shift, new_shift, changed_by, changed_by_name)
+    values (new.id, old.shift, new.shift, (select auth.uid()), coalesce(nullif(actor_name, ''), 'Administrador'));
+  end if;
+  return new;
+end; $$;
+drop trigger if exists staff_shift_change_history on public.staff;
+create trigger staff_shift_change_history after update of shift on public.staff
+  for each row execute procedure public.record_staff_shift_change();
+
 -- Keep personal identifiers and birth dates out of the roster available to users.
 create or replace view public.staff_roster with (security_barrier = true) as
   select id, full_name, shift from public.staff where active;
+drop view if exists public.staff_admin_directory;
 create or replace view public.staff_admin_directory with (security_barrier = true) as
   select s.id, s.full_name, s.first_name, s.last_name, s.dni, s.birth_date,
-    coalesce(c.name, s.company) as company, s.shift, s.email, s.login_id
+    coalesce(c.name, s.company) as company, s.company_id, s.shift, s.email, s.login_id, s.active
   from public.staff s left join public.companies c on c.id = s.company_id
-  where s.active and public.is_platform_admin();
+  where public.is_platform_admin();
 revoke all on public.staff from anon, authenticated;
 grant insert, update, delete on public.staff to authenticated;
 revoke all on public.staff_roster from anon, public;

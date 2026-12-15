@@ -6,8 +6,9 @@ import { SupabaseService } from './supabase.service';
 
 interface Bulletin { id: string; title: string; body: string; progress: number; created_at: string; }
 interface ServiceItem { id: string; name: string; description: string; active: boolean; }
-interface StaffMember { id: string; full_name: string; first_name: string | null; last_name: string | null; dni: string | null; birth_date: string | null; company: string | null; email: string | null; login_id: string | null; shift: number; }
+interface StaffMember { id: string; full_name: string; first_name: string | null; last_name: string | null; dni: string | null; birth_date: string | null; company: string | null; company_id: string | null; email: string | null; login_id: string | null; shift: number; active: boolean; }
 interface AttendanceRecord { id: string; staff_id: string; attendance_date: string; recorded_by?: string; created_at?: string; }
+interface ShiftChange { id: string; previous_shift: number; new_shift: number; changed_at: string; changed_by_name: string; }
 interface Company { id: string; name: string; active: boolean; }
 
 @Component({ imports: [RouterLink, DatePipe], selector: 'app-root', styleUrl: './app.css', templateUrl: './app.html' })
@@ -40,6 +41,8 @@ export class App implements OnInit, OnDestroy {
   readonly attendance = signal<AttendanceRecord[]>([]);
   readonly loadingRoster = signal(false);
   readonly attendanceReport = signal<AttendanceRecord[]>([]);
+  readonly shiftHistory = signal<ShiftChange[]>([]);
+  readonly historyStaffId = signal<string | null>(null);
   readonly selectedShift = signal<number | null>(null);
   readonly staffName = signal('');
   readonly staffLastName = signal('');
@@ -48,6 +51,14 @@ export class App implements OnInit, OnDestroy {
   readonly staffEmail = signal('');
   readonly staffPassword = signal('');
   readonly staffShift = signal(1);
+  readonly editingStaffId = signal<string | null>(null);
+  readonly editFirstName = signal('');
+  readonly editLastName = signal('');
+  readonly editDni = signal('');
+  readonly editBirthDate = signal('');
+  readonly editEmail = signal('');
+  readonly editCompanyId = signal('');
+  readonly editShift = signal(1);
   readonly savingAttendance = signal<string | null>(null);
   readonly todayDate = this.localDate();
   readonly attendanceDate = signal(this.todayDate);
@@ -144,7 +155,19 @@ export class App implements OnInit, OnDestroy {
   attendanceCount(): number { return this.attendanceReport().length; }
   pendingAttendanceCount(): number { return Math.max(0, this.staff().length - this.attendanceCount()); }
   hasActiveCompanies(): boolean { return this.companies().some((company) => company.active); }
-  staffForShift(shift: number): StaffMember[] { return this.staff().filter((member) => member.shift === shift); }
+  staffForShift(shift: number): StaffMember[] { return this.staff().filter((member) => member.shift === shift && member.active); }
+  allStaffForShift(shift: number): StaffMember[] { return this.staff().filter((member) => member.shift === shift); }
+  shiftName(shift: number): string { return this.shifts.find((item) => item.id === shift)?.name ?? `Turno ${shift}`; }
+
+  async toggleShiftHistory(member: StaffMember): Promise<void> {
+    if (this.historyStaffId() === member.id) { this.historyStaffId.set(null); return; }
+    this.historyStaffId.set(member.id); this.shiftHistory.set([]);
+    if (!this.auth.client) return;
+    const { data, error } = await this.auth.client.from('staff_shift_history')
+      .select('id,previous_shift,new_shift,changed_at,changed_by_name').eq('staff_id', member.id).order('changed_at', { ascending: false });
+    if (error) { this.error.set(error.message); return; }
+    this.shiftHistory.set((data ?? []) as ShiftChange[]);
+  }
 
   async addStaff(event: Event): Promise<void> {
     event.preventDefault(); if (!this.auth.client) return;
@@ -190,6 +213,69 @@ export class App implements OnInit, OnDestroy {
     const { error } = await this.auth.client.from('companies').update({ active: !company.active }).eq('id', company.id);
     if (error) { this.error.set(error.message); return; }
     await this.loadCompanies();
+  }
+
+  startEditStaff(member: StaffMember): void {
+    this.editingStaffId.set(member.id);
+    this.editFirstName.set(member.first_name ?? '');
+    this.editLastName.set(member.last_name ?? '');
+    this.editDni.set(member.dni ?? '');
+    this.editBirthDate.set(member.birth_date ?? '');
+    this.editEmail.set(member.email ?? '');
+    this.editCompanyId.set(member.company_id ?? '');
+    this.editShift.set(member.shift);
+    this.error.set(''); this.message.set('');
+  }
+
+  cancelEditStaff(): void { this.editingStaffId.set(null); }
+
+  async saveStaff(event: Event, member: StaffMember): Promise<void> {
+    event.preventDefault();
+    if (!this.auth.client) return;
+    this.busy.set(true); this.error.set(''); this.message.set('');
+    const { error } = await this.auth.client.functions.invoke('admin-update-staff', { body: {
+      staff_id: member.id,
+      first_name: this.editFirstName().trim(),
+      last_name: this.editLastName().trim(),
+      dni: this.editDni().trim(),
+      birth_date: this.editBirthDate(),
+      email: this.editEmail().trim(),
+      company_id: this.editCompanyId(),
+      shift: this.editShift(),
+      active: member.active,
+    } });
+    this.busy.set(false);
+    if (error) { this.error.set(await this.functionError(error)); return; }
+    this.editingStaffId.set(null);
+    this.message.set('Datos del personal actualizados.');
+    await this.loadStaff();
+  }
+
+  async toggleStaff(member: StaffMember): Promise<void> {
+    if (!this.auth.client) return;
+    this.busy.set(true); this.error.set(''); this.message.set('');
+    const { error } = await this.auth.client.functions.invoke('admin-update-staff', { body: {
+      staff_id: member.id,
+      first_name: member.first_name,
+      last_name: member.last_name,
+      dni: member.dni,
+      birth_date: member.birth_date,
+      email: member.email,
+      company_id: member.company_id,
+      shift: member.shift,
+      active: !member.active,
+    } });
+    this.busy.set(false);
+    if (error) { this.error.set(await this.functionError(error)); return; }
+    this.message.set(member.active ? 'Persona deshabilitada.' : 'Persona habilitada.');
+    await this.loadStaff();
+  }
+
+  private async functionError(error: { message: string; context?: unknown }): Promise<string> {
+    if (error.context instanceof Response) {
+      try { return (await error.context.json() as { error?: string }).error ?? error.message; } catch { /* Keep the SDK message. */ }
+    }
+    return error.message;
   }
 
   async signIn(event: Event): Promise<void> {
@@ -299,7 +385,7 @@ export class App implements OnInit, OnDestroy {
 
   private async loadStaff(): Promise<void> {
     if (!this.auth.client) return;
-    const { data } = await this.auth.client.from('staff_admin_directory').select('id,full_name,first_name,last_name,dni,birth_date,company,email,login_id,shift').order('shift').order('full_name');
+    const { data } = await this.auth.client.from('staff_admin_directory').select('id,full_name,first_name,last_name,dni,birth_date,company,company_id,email,login_id,shift,active').order('shift').order('full_name');
     this.staff.set((data ?? []) as StaffMember[]);
   }
 

@@ -20,6 +20,9 @@ Desde la raíz del proyecto, despliega las funciones con Supabase CLI:
 supabase functions deploy admin-create-user
 supabase functions deploy admin-create-staff
 supabase functions deploy resolve-staff-login
+supabase functions deploy admin-update-staff
+
+In **Personal por turno**, administrators can edit employee details, enable or disable access, and change shifts. Shift changes are recorded in `staff_shift_history` and shown in the employee history. Re-run `supabase/schema.sql` after applying schema changes, then deploy `admin-update-staff`.
 ```
 
 `admin-create-user` y `admin-create-staff` validan la sesión y el rol de administrador. `resolve-staff-login` permite resolver un ID aleatorio de personal al correo de acceso; `supabase/config.toml` configura esa función para aceptar solicitudes antes del inicio de sesión.
