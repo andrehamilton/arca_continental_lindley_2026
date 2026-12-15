@@ -326,7 +326,10 @@ export class App implements OnInit, OnDestroy {
     finally { this.busy.set(false); }
   }
 
-  async signOut(): Promise<void> { await this.auth.client?.auth.signOut(); }
+  async signOut(): Promise<void> {
+    await this.auth.client?.auth.signOut();
+    this.password.set(''); this.error.set(''); this.message.set('');
+  }
 
   async setInitialPassword(event: Event): Promise<void> {
     event.preventDefault(); if (!this.auth.client) return;
