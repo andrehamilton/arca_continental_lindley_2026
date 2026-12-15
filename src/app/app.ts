@@ -52,6 +52,7 @@ export class App implements OnInit, OnDestroy {
   readonly staffPassword = signal('');
   readonly staffShift = signal(1);
   readonly editingStaffId = signal<string | null>(null);
+  readonly selectedStaffId = signal<string | null>(null);
   readonly editFirstName = signal('');
   readonly editLastName = signal('');
   readonly editDni = signal('');
@@ -216,6 +217,7 @@ export class App implements OnInit, OnDestroy {
   }
 
   startEditStaff(member: StaffMember): void {
+    this.selectedStaffId.set(member.id);
     this.editingStaffId.set(member.id);
     this.editFirstName.set(member.first_name ?? '');
     this.editLastName.set(member.last_name ?? '');
@@ -225,6 +227,17 @@ export class App implements OnInit, OnDestroy {
     this.editCompanyId.set(member.company_id ?? '');
     this.editShift.set(member.shift);
     this.error.set(''); this.message.set('');
+  }
+
+  selectStaff(member: StaffMember): void {
+    this.selectedStaffId.set(this.selectedStaffId() === member.id ? null : member.id);
+    this.editingStaffId.set(null);
+    this.historyStaffId.set(null);
+    this.error.set(''); this.message.set('');
+  }
+
+  closeStaffDetails(): void {
+    this.selectedStaffId.set(null); this.editingStaffId.set(null); this.historyStaffId.set(null);
   }
 
   cancelEditStaff(): void { this.editingStaffId.set(null); }
