@@ -267,20 +267,14 @@ export class App implements OnInit, OnDestroy {
   async toggleStaff(member: StaffMember): Promise<void> {
     if (!this.auth.client) return;
     this.busy.set(true); this.error.set(''); this.message.set('');
-    const { error } = await this.auth.client.functions.invoke('admin-update-staff', { body: {
-      staff_id: member.id,
-      first_name: member.first_name,
-      last_name: member.last_name,
-      dni: member.dni,
-      birth_date: member.birth_date,
-      email: member.email,
-      company_id: member.company_id,
-      shift: member.shift,
-      active: !member.active,
+    const { data, error } = await this.auth.client.functions.invoke('admin-update-staff', { body: {
+      action: 'set_active', staff_id: member.id, active: !member.active,
     } });
     this.busy.set(false);
     if (error) { this.error.set(await this.functionError(error)); return; }
-    this.message.set(member.active ? 'Persona deshabilitada.' : 'Persona habilitada.');
+    this.message.set(data?.access_linked === false
+      ? 'Estado actualizado. Esta persona no tiene una cuenta de acceso vinculada.'
+      : member.active ? 'Acceso deshabilitado.' : 'Acceso habilitado.');
     await this.loadStaff();
   }
 
