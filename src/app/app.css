@@ -4,3 +4,9 @@
 
 .attendance-confirm-button{border:1px solid #b8d7c2;border-radius:6px;padding:6px 10px;background:#edf7ef;color:#176b54;font:inherit;font-size:10px;font-weight:700;cursor:pointer}.attendance-confirm-button:hover{background:#dcefe1}.attendance-confirm-button:disabled{opacity:.6;cursor:wait}.attendance-unreviewed{color:#a0aaa3;font-size:12px}
 .login-user-option{width:100%;display:flex;align-items:center;gap:10px;border:1px solid #dce4de;border-radius:9px;padding:8px;background:#fff;color:inherit;text-align:left;font:inherit;cursor:pointer}.login-user-option:hover,.login-user-option.selected{border-color:#176b54;background:#f0f7f2}.login-user-option:focus-visible{outline:3px solid #176b54;outline-offset:2px}.login-user-option .login-roster-name{flex:1}
+
+/* Keep the user's attendance filters and history cards on the portal theme. */
+.content-area .history-filters,.content-area .own-history-list,.content-area .profile-card{border-color:rgba(0,200,120,.2)!important;background:rgba(9,17,13,.94)!important;color:#d8e9dd!important;box-shadow:0 14px 38px rgba(0,0,0,.16)!important}
+.content-area .history-filters label,.content-area .profile-card label{color:#b4c8b9!important}
+.content-area .own-history-list article{border-color:rgba(145,171,151,.14)!important;background:transparent!important;color:#e8f5eb!important}
+.content-area .own-history-list article time{color:#effff3!important}
