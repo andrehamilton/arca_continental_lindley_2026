@@ -334,3 +334,10 @@ input[type="date"]::-webkit-calendar-picker-indicator{width:17px;height:17px;mar
 .content-area .empty-roster>span{background:rgba(0,230,118,.1)!important;color:#8cf0aa!important}
 .content-area .empty-roster p{color:#9bad9f!important}
 .content-area .roster-heading .eyebrow{color:#6de59b!important}
+/* Keep every authenticated dashboard card on the dark portal surface. */
+.content-area :is(.progress-card,.metric-grid article,.updates-list,.update-card,.service-card,.info-card,.roster,.roster-list,.attendance-summary article,.attendance-table-wrap,.admin-form-card,.company-list,.profile-card,.history-filters,.own-history-list,.staff-detail-panel,.staff-shift-history,.empty-state,.empty-roster){border-color:rgba(0,200,120,.18)!important;background:rgba(9,17,13,.94)!important;color:#d8e9dd!important;box-shadow:0 14px 38px rgba(0,0,0,.16)}
+.content-area .roster-person,.content-area .own-history-list article,.content-area .update-card{background:transparent!important}
+.content-area :is(.profile-card,.history-filters,.admin-form-card,.staff-detail-panel,.staff-shift-history) :is(input:not([type="date"]),select,textarea){border-color:rgba(145,171,151,.25)!important;background:#0b1410!important;color:#effff3!important}
+.content-area :is(.profile-card,.history-filters) label{color:#b4c8b9!important}
+.content-area :is(.progress-card,.metric-grid article,.update-card,.service-card,.info-card) :is(h2,h3,strong){color:#effff3!important}
+.content-area .profile-card>p,.content-area .update-content p,.content-area .service-card p,.content-area .info-card p{color:#9bad9f!important}
