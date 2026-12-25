@@ -84,6 +84,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   readonly selectingAttendanceFor = signal<string | null>(null);
   readonly todayDate = this.localDate();
   readonly attendanceDate = signal(this.todayDate);
+  readonly currentTime = signal(this.formatCurrentTime());
   readonly userCount = signal(0);
   readonly tab = signal<'overview' | 'users' | 'updates' | 'services' | 'personnel' | 'attendance' | 'my-attendance' | 'report' | 'information'>('overview');
   readonly inviteEmail = signal('');
@@ -101,6 +102,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   private readonly platformId = inject(PLATFORM_ID);
   private animationFrame = 0;
   private resizeCanvas?: () => void;
+  private clockInterval?: ReturnType<typeof setInterval>;
 
   constructor(readonly auth: SupabaseService) {}
 
@@ -158,6 +160,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   }
 
   async ngOnInit(): Promise<void> {
+    this.clockInterval = globalThis.setInterval(() => this.currentTime.set(this.formatCurrentTime()), 1000);
     if (!this.auth.client) { this.loading.set(false); return; }
     const { data } = this.auth.client.auth.onAuthStateChange((_event: AuthChangeEvent, session) => {
       this.session.set(session);
@@ -182,6 +185,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.authSubscription?.unsubscribe();
+    if (this.clockInterval) globalThis.clearInterval(this.clockInterval);
     if (this.animationFrame) window.cancelAnimationFrame(this.animationFrame);
     this.resizeCanvas?.();
   }
@@ -742,6 +746,16 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     if (!date) return;
     this.attendanceDate.set(date);
     await this.loadAttendanceReport();
+  }
+
+  private formatCurrentTime(): string {
+    return new Intl.DateTimeFormat('es-PE', {
+      timeZone: 'America/Lima',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).format(new Date());
   }
 
   private localDate(): string {
