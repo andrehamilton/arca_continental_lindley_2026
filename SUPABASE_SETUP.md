@@ -44,3 +44,21 @@ Las funciones usan `SUPABASE_URL`, `SUPABASE_ANON_KEY` y `SUPABASE_SERVICE_ROLE_
 Antes de producción, configura Authentication → URL Configuration con los dominios de la aplicación.
 
 Generated staff IDs use `ACL-` followed by two surname initials, two given-name initials, and a three-digit random number (for example, `ACL-AGBA289`).
+
+### Confirmaci�n administrativa de asistencia
+
+Aplica la migraci�n supabase/migrations/20261215020000_attendance_confirmation.sql en el SQL Editor de Supabase, o vuelve a ejecutar supabase/schema.sql. Desde Administraci�n ? Asistencia, el administrador ver� los registros del d�a y podr� confirmar cada uno. Los registros anteriores quedan pendientes de confirmaci�n.
+
+
+
+### Ubicaci�n de asistencia
+
+Aplica supabase/migrations/20261225010000_attendance_location.sql en el SQL Editor de Supabase. Al registrar asistencia, el navegador pedir� permiso de ubicaci�n y guardar� latitud, longitud y precisi�n; el registro no se enviar� si no se obtiene la ubicaci�n. La ubicaci�n se muestra al administrador como enlace a Google Maps. El navegador requiere HTTPS (o localhost) y permisos de ubicaci�n habilitados.
+
+
+### Acceso de personal con PIN
+
+Aplica supabase/migrations/20261225020000_pin_user_selection.sql y vuelve a desplegar la función admin-create-staff. En el ingreso, cada persona selecciona su turno y usuario, e ingresa el PIN de seis dígitos asignado al crear su cuenta. Las cuentas existentes que ya cambiaron el PIN inicial por una contraseña deben recibir un PIN nuevo antes de usar este flujo.
+
+
+El administrador puede asignar o restablecer el PIN desde la ficha de cada persona en Personal. Para habilitar esa acción, despliega también supabase/functions/admin-update-staff. Cada usuario puede cambiar su PIN desde Mi cuenta → Información → PIN de acceso.

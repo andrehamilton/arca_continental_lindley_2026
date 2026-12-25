@@ -1,5 +1,5 @@
-import { Component, OnDestroy, OnInit, computed, signal } from '@angular/core';
-import { DatePipe } from '@angular/common';
+import { AfterViewInit, Component, ElementRef, OnDestroy, OnInit, PLATFORM_ID, ViewChild, computed, inject, signal } from '@angular/core';
+import { DatePipe, isPlatformBrowser } from '@angular/common';
 import { RouterLink } from '@angular/router';
 import { AuthChangeEvent, Session } from '@supabase/supabase-js';
 import { SupabaseService } from './supabase.service';
@@ -7,19 +7,20 @@ import { SupabaseService } from './supabase.service';
 interface Bulletin { id: string; title: string; body: string; progress: number; created_at: string; }
 interface ServiceItem { id: string; name: string; description: string; active: boolean; }
 interface StaffMember { id: string; full_name: string; first_name: string | null; last_name: string | null; dni: string | null; birth_date: string | null; company: string | null; company_id: string | null; email: string | null; login_id: string | null; shift: number; active: boolean; }
-interface AttendanceRecord { id: string; staff_id: string; attendance_date: string; line_number?: number | null; recorded_by?: string; created_at?: string; }
+interface AttendanceRecord { id: string; staff_id: string; attendance_date: string; line_number?: number | null; latitude?: number | null; longitude?: number | null; location_accuracy?: number | null; confirmed?: boolean; confirmed_at?: string | null; recorded_by?: string; created_at?: string; }
 interface OwnStaffProfile { first_name: string; last_name: string | null; dni: string | null; birth_date: string | null; contact_email: string | null; }
 interface ShiftChange { id: string; previous_shift: number; new_shift: number; changed_at: string; changed_by_name: string; }
 interface Company { id: string; name: string; active: boolean; }
 
 @Component({ imports: [RouterLink, DatePipe], selector: 'app-root', styleUrl: './app.css', templateUrl: './app.html' })
-export class App implements OnInit, OnDestroy {
+export class App implements AfterViewInit, OnInit, OnDestroy {
   readonly shifts = [
     { id: 1, name: 'Turno 1', hours: '07:00 a 15:00' },
     { id: 2, name: 'Turno 2', hours: '15:00 a 23:00' },
     { id: 3, name: 'Turno 3', hours: '23:00 a 07:00' },
   ];
   readonly productionLines = Array.from({ length: 12 }, (_, index) => index + 1);
+  readonly maxLocationAccuracyMeters = 100;
   readonly selectedShiftInfo = computed(() => this.shifts.find((shift) => shift.id === this.selectedShift()) ?? this.shifts[0]);
   readonly session = signal<Session | null>(null);
   readonly role = signal<'admin' | 'user'>('user');
@@ -57,6 +58,7 @@ export class App implements OnInit, OnDestroy {
   readonly shiftHistory = signal<ShiftChange[]>([]);
   readonly historyStaffId = signal<string | null>(null);
   readonly selectedShift = signal<number | null>(null);
+  readonly selectedLoginStaffId = signal<string | null>(null);
   readonly ownStaffId = signal<string | null>(null);
   readonly ownShift = signal<number | null>(null);
   readonly staffName = signal('');
@@ -65,6 +67,9 @@ export class App implements OnInit, OnDestroy {
   readonly staffBirthDate = signal('');
   readonly staffEmail = signal('');
   readonly staffPassword = signal('');
+  readonly staffPin = signal('');
+  readonly staffSearch = signal('');
+  readonly personnelShiftFilter = signal<number | null>(null);
   readonly staffShift = signal(1);
   readonly editingStaffId = signal<string | null>(null);
   readonly selectedStaffId = signal<string | null>(null);
@@ -92,8 +97,65 @@ export class App implements OnInit, OnDestroy {
   readonly displayName = computed(() => this.session()?.user.user_metadata['full_name'] || this.session()?.user.email?.split('@')[0] || 'colaborador');
   private authSubscription?: { unsubscribe: () => void };
   private workspaceUserId: string | null = null;
+  @ViewChild('accessCanvas') private accessCanvas?: ElementRef<HTMLCanvasElement>;
+  private readonly platformId = inject(PLATFORM_ID);
+  private animationFrame = 0;
+  private resizeCanvas?: () => void;
 
   constructor(readonly auth: SupabaseService) {}
+
+  ngAfterViewInit(): void {
+    if (!isPlatformBrowser(this.platformId) || !this.accessCanvas) return;
+    const canvas = this.accessCanvas.nativeElement;
+    const context = canvas.getContext('2d');
+    if (!context) return;
+    let width = 0;
+    let height = 0;
+    let pulseRadius = 0;
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const particles = Array.from({ length: 48 }, () => ({
+      x: Math.random(), y: Math.random(),
+      vx: (Math.random() - 0.5) * 0.00018,
+      vy: (Math.random() - 0.5) * 0.00018,
+      radius: Math.random() * 1.3 + 0.6,
+    }));
+    const resize = (): void => {
+      const ratio = Math.min(window.devicePixelRatio || 1, 1.5);
+      width = window.innerWidth; height = window.innerHeight;
+      canvas.width = Math.round(width * ratio); canvas.height = Math.round(height * ratio);
+      context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    };
+    this.resizeCanvas = resize;
+    resize();
+    const draw = (): void => {
+      context.clearRect(0, 0, width, height);
+      pulseRadius = (pulseRadius + 0.55) % (Math.max(width, height) * 0.62);
+      const pulseAlpha = Math.max(0, 0.08 * (1 - pulseRadius / (Math.max(width, height) * 0.62)));
+      context.beginPath(); context.arc(width * 0.3, height * 0.52, pulseRadius, 0, Math.PI * 2);
+      context.strokeStyle = `rgba(0,230,118,${pulseAlpha})`; context.lineWidth = 1; context.stroke();
+      for (let index = 0; index < particles.length; index++) {
+        const particle = particles[index];
+        if (!reducedMotion) { particle.x = (particle.x + particle.vx + 1) % 1; particle.y = (particle.y + particle.vy + 1) % 1; }
+        const x = particle.x * width; const y = particle.y * height;
+        context.beginPath(); context.arc(x, y, particle.radius, 0, Math.PI * 2);
+        context.fillStyle = 'rgba(0,230,118,.62)'; context.fill();
+        for (let otherIndex = index + 1; otherIndex < particles.length; otherIndex++) {
+          const other = particles[otherIndex];
+          const dx = x - other.x * width; const dy = y - other.y * height;
+          const distance = Math.hypot(dx, dy);
+          if (distance < 125) {
+            context.beginPath(); context.moveTo(x, y); context.lineTo(other.x * width, other.y * height);
+            context.strokeStyle = `rgba(0,230,118,${(1 - distance / 125) * 0.14})`;
+            context.lineWidth = 0.7; context.stroke();
+          }
+        }
+      }
+      if (!reducedMotion) this.animationFrame = window.requestAnimationFrame(draw);
+    };
+    window.addEventListener('resize', resize);
+    this.resizeCanvas = () => window.removeEventListener('resize', resize);
+    draw();
+  }
 
   async ngOnInit(): Promise<void> {
     if (!this.auth.client) { this.loading.set(false); return; }
@@ -118,7 +180,11 @@ export class App implements OnInit, OnDestroy {
     this.loading.set(false);
   }
 
-  ngOnDestroy(): void { this.authSubscription?.unsubscribe(); }
+  ngOnDestroy(): void {
+    this.authSubscription?.unsubscribe();
+    if (this.animationFrame) window.cancelAnimationFrame(this.animationFrame);
+    this.resizeCanvas?.();
+  }
   inputValue(event: Event): string { return (event.target as HTMLInputElement).value; }
   numberValue(event: Event): number { return Number((event.target as HTMLInputElement).value); }
   activeService(service: ServiceItem): boolean { return service.active; }
@@ -157,13 +223,28 @@ export class App implements OnInit, OnDestroy {
   async changeOwnPassword(event: Event): Promise<void> {
     event.preventDefault();
     if (!this.auth.client) return;
-    if (this.newPassword().length < 8) { this.error.set('La contraseña debe tener al menos 8 caracteres.'); return; }
-    if (this.newPassword() !== this.confirmPassword()) { this.error.set('Las contraseñas no coinciden.'); return; }
+    if (!/^\d{6}$/.test(this.newPassword())) { this.error.set('El PIN debe tener exactamente 6 dígitos.'); return; }
+    if (this.newPassword() !== this.confirmPassword()) { this.error.set('Los PIN no coinciden.'); return; }
     this.busy.set(true); this.error.set(''); this.message.set('');
     const { error } = await this.auth.client.auth.updateUser({ password: this.newPassword() });
     this.busy.set(false);
     if (error) { this.error.set(error.message); return; }
-    this.newPassword.set(''); this.confirmPassword.set(''); this.message.set('Tu contraseña se cambió correctamente.');
+    this.newPassword.set(''); this.confirmPassword.set(''); this.message.set('Tu PIN se cambió correctamente.');
+  }
+
+  async setStaffPin(event: Event, member: StaffMember): Promise<void> {
+    event.preventDefault();
+    if (!this.auth.client || !this.isAdmin()) return;
+    if (!/^\d{6}$/.test(this.staffPin())) { this.error.set('El PIN debe tener exactamente 6 dígitos.'); return; }
+    this.busy.set(true); this.error.set(''); this.message.set('');
+    const { error } = await this.auth.client.functions.invoke('admin-update-staff', {
+      body: { action: 'set_pin', staff_id: member.id, pin: this.staffPin() },
+    });
+    this.busy.set(false);
+    if (error) { this.error.set(await this.functionError(error)); return; }
+    this.staffPin.set('');
+    this.message.set(`PIN actualizado para ${member.full_name}.`);
+    await this.loadStaff();
   }
 
   async downloadOwnReport(): Promise<void> {
@@ -178,26 +259,46 @@ export class App implements OnInit, OnDestroy {
     this.selectedShift.set(value); this.error.set(''); this.message.set('');
     if (!this.auth.client) return;
     this.loadingRoster.set(true); this.rosterError.set('');
-    const result = this.session() && !this.isAdmin()
-      ? await this.auth.client.from('my_staff_roster').select('id,full_name,shift').eq('shift', value)
-      : await this.auth.client.from('staff_roster').select('id,full_name,shift').eq('shift', value).order('full_name');
-    if (result.error) this.rosterError.set('No se pudo cargar el listado de personal. Verifica que el esquema de Supabase esté actualizado.');
-    this.staff.set((result.data ?? []) as StaffMember[]);
-    if (this.session()) {
-      const { data: attendance } = await this.auth.client.from('attendance')
-        .select('id,staff_id,attendance_date,line_number').eq('attendance_date', this.attendanceDate());
-      this.attendance.set((attendance ?? []) as AttendanceRecord[]);
-    } else this.attendance.set([]);
-    this.loadingRoster.set(false);
+    try {
+      const result = this.session() && !this.isAdmin()
+        ? await this.auth.client.from('my_staff_roster').select('id,full_name,shift').eq('shift', value)
+        : await this.auth.client.from('staff_roster').select('id,full_name,shift').eq('shift', value).order('full_name');
+      if (result.error) {
+        this.staff.set([]);
+        this.rosterError.set(`Supabase no pudo cargar el turno: ${result.error.message}. Verifica que las migraciones estén aplicadas.`);
+        return;
+      }
+      this.staff.set((result.data ?? []) as StaffMember[]);
+      if (this.session()) {
+        const { data: attendance, error } = await this.auth.client.from('attendance')
+          .select('id,staff_id,attendance_date,line_number').eq('attendance_date', this.attendanceDate());
+        if (error) this.error.set(`No se pudo cargar la asistencia: ${error.message}`);
+        this.attendance.set((attendance ?? []) as AttendanceRecord[]);
+      } else this.attendance.set([]);
+    } catch (cause) {
+      this.staff.set([]);
+      this.rosterError.set(cause instanceof Error ? `No se pudo conectar con Supabase: ${cause.message}` : 'No se pudo conectar con Supabase. Revisa tu conexión e inténtalo otra vez.');
+    } finally {
+      this.loadingRoster.set(false);
+    }
   }
-
   chooseShift(value: number): void {
     this.selectedShift.set(value); this.error.set(''); this.message.set('');
+    this.selectedLoginStaffId.set(null); this.password.set('');
     if (!this.session() || !this.isAdmin()) void this.selectShift(value);
+  }
+
+  chooseLoginStaff(member: StaffMember): void {
+    if (member.shift !== this.selectedShift()) return;
+    this.selectedLoginStaffId.set(member.id);
+    this.password.set('');
+    this.error.set('');
   }
 
   backToAccessOptions(): void {
     this.selectedShift.set(null);
+    this.selectedLoginStaffId.set(null);
+    this.password.set('');
     this.error.set('');
     this.message.set('');
     this.rosterError.set('');
@@ -214,19 +315,69 @@ export class App implements OnInit, OnDestroy {
       this.error.set('Solo puedes registrar tu propia asistencia.'); return;
     }
     this.savingAttendance.set(member.id); this.error.set(''); this.message.set('');
+    let location: GeolocationPosition;
+    try {
+      location = await this.getCurrentLocation();
+    } catch (error) {
+      this.savingAttendance.set(null);
+      this.error.set(error instanceof Error ? error.message : 'No se pudo obtener la ubicación. Activa el GPS y permite el acceso a la ubicación.');
+      return;
+    }
     const { error } = await this.auth.client.from('attendance').insert({
       staff_id: member.id,
       attendance_date: this.attendanceDate(),
       line_number: lineNumber,
+      latitude: location.coords.latitude,
+      longitude: location.coords.longitude,
+      location_accuracy: location.coords.accuracy,
       recorded_by: this.session()!.user.id,
     });
     this.savingAttendance.set(null);
     if (error) { this.error.set(error.code === '23505' ? 'La asistencia de esta persona ya fue registrada hoy.' : error.message); return; }
-    this.attendance.update((rows) => [...rows, { id: member.id, staff_id: member.id, attendance_date: this.attendanceDate(), line_number: lineNumber }]);
+    this.attendance.update((rows) => [...rows, { id: member.id, staff_id: member.id, attendance_date: this.attendanceDate(), line_number: lineNumber, latitude: location.coords.latitude, longitude: location.coords.longitude, location_accuracy: location.coords.accuracy }]);
     this.selectingAttendanceFor.set(null);
     this.message.set(`Asistencia registrada para ${member.full_name} en la Línea ${lineNumber}.`);
   }
 
+  private getCurrentLocation(): Promise<GeolocationPosition> {
+    return new Promise((resolve, reject) => {
+      if (!navigator.geolocation) {
+        reject(new Error('Este dispositivo o navegador no permite obtener la ubicación.'));
+        return;
+      }
+      let bestPosition: GeolocationPosition | null = null;
+      let watchId: number | null = null;
+      let timeoutId: number | null = null;
+      const stopWatching = (): void => {
+        if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+        if (timeoutId !== null) window.clearTimeout(timeoutId);
+      };
+      const finishWithBestPosition = (): void => {
+        stopWatching();
+        if (!bestPosition) {
+          reject(new Error('No se recibió una ubicación. Activa el GPS preciso y vuelve a intentarlo.'));
+          return;
+        }
+        if (bestPosition.coords.accuracy > this.maxLocationAccuracyMeters) {
+          reject(new Error(`La ubicación sigue siendo imprecisa (±${Math.round(bestPosition.coords.accuracy)} m). Activa la ubicación precisa del dispositivo e inténtalo de nuevo.`));
+          return;
+        }
+        resolve(bestPosition);
+      };
+      timeoutId = window.setTimeout(finishWithBestPosition, 20000);
+      watchId = navigator.geolocation.watchPosition((position) => {
+        if (!bestPosition || position.coords.accuracy < bestPosition.coords.accuracy) bestPosition = position;
+        if (position.coords.accuracy <= 30) finishWithBestPosition();
+      }, (error) => {
+        if (error.code === error.PERMISSION_DENIED) {
+          stopWatching();
+          reject(new Error('Permite el acceso preciso a la ubicación para registrar tu asistencia.'));
+        }
+      }, { enableHighAccuracy: true, timeout: 25000, maximumAge: 0 });
+    });
+  }
+
+  locationAccuracyMeters(accuracy: number): number { return Math.round(accuracy); }
   openLineSelection(member: StaffMember): void {
     this.selectingAttendanceFor.set(member.id); this.error.set(''); this.message.set('');
   }
@@ -239,9 +390,18 @@ export class App implements OnInit, OnDestroy {
   reportRecord(staffId: string): AttendanceRecord | undefined { return this.attendanceReport().find((row) => row.staff_id === staffId); }
   attendanceCount(): number { return this.attendanceReport().length; }
   pendingAttendanceCount(): number { return Math.max(0, this.staff().length - this.attendanceCount()); }
+  pendingConfirmationCount(): number { return this.attendanceReport().filter((record) => !record.confirmed).length; }
+  confirmedAttendanceCount(shift: number): number { const ids = new Set(this.staffForShift(shift).map((member) => member.id)); return this.attendanceReport().filter((record) => ids.has(record.staff_id) && record.confirmed).length; }
   hasActiveCompanies(): boolean { return this.companies().some((company) => company.active); }
   staffForShift(shift: number): StaffMember[] { return this.staff().filter((member) => member.shift === shift && member.active); }
   allStaffForShift(shift: number): StaffMember[] { return this.staff().filter((member) => member.shift === shift); }
+  personnelShifts() { return this.shifts.filter((shift) => this.personnelShiftFilter() === null || shift.id === this.personnelShiftFilter()); }
+  filteredStaffForShift(shift: number): StaffMember[] {
+    const query = this.staffSearch().trim().toLocaleLowerCase();
+    return this.allStaffForShift(shift).filter((member) => !query ||
+      [member.full_name, member.login_id, member.company, member.dni]
+        .some((value) => value?.toLocaleLowerCase().includes(query)));
+  }
   shiftName(shift: number): string { return this.shifts.find((item) => item.id === shift)?.name ?? `Turno ${shift}`; }
 
   async toggleShiftHistory(member: StaffMember): Promise<void> {
@@ -374,14 +534,15 @@ export class App implements OnInit, OnDestroy {
     if (!this.auth.client) return;
     this.busy.set(true); this.error.set(''); this.message.set('');
     try {
-      const identifier = this.email().trim();
-      let loginEmail = identifier;
-      if (!identifier.includes('@')) {
-        const { data, error } = await this.auth.client.functions.invoke('resolve-staff-login', { body: { login_id: identifier } });
-        if (error || !data?.email) throw new Error('ID de usuario no encontrado. Verifica el ID o inicia sesión con tu correo.');
-        loginEmail = data.email;
+      const selectedStaff = this.staff().find((member) => member.id === this.selectedLoginStaffId());
+      if (!selectedStaff) throw new Error('Selecciona tu usuario para continuar.');
+      if (!/^\d{6}$/.test(this.password())) throw new Error('El PIN debe tener exactamente 6 digitos.');
+      const { data, error: resolveError } = await this.auth.client.functions.invoke('resolve-staff-login', { body: { staff_id: selectedStaff.id } });
+      if (resolveError || !data?.email) {
+        const message = resolveError ? await this.functionError(resolveError) : 'Esta persona todavía no tiene una cuenta de acceso vinculada. Contacta al administrador.';
+        throw new Error(message);
       }
-      const { error } = await this.auth.client.auth.signInWithPassword({ email: loginEmail, password: this.password() });
+      const loginEmail = data.email;      const { error } = await this.auth.client.auth.signInWithPassword({ email: loginEmail, password: this.password() });
       if (error) throw error;
       const { data: { user } } = await this.auth.client.auth.getUser();
       const { data: profile } = await this.auth.client.from('profiles').select('role').eq('id', user?.id ?? '').maybeSingle();
@@ -461,14 +622,18 @@ export class App implements OnInit, OnDestroy {
 
   private async loadWorkspace(session: Session): Promise<void> {
     if (!this.auth.client) return;
+    try {
     if (this.workspaceUserId !== session.user.id) {
       this.workspaceUserId = session.user.id;
       this.tab.set('overview');
     }
-    const { data: profile } = await this.auth.client.from('profiles').select('role').eq('id', session.user.id).maybeSingle();
+    const { data: profile, error: profileError } = await this.auth.client.from('profiles').select('role').eq('id', session.user.id).maybeSingle();
+    if (profileError) { this.error.set(`No se pudo validar el perfil en Supabase: ${profileError.message}`); return; }
+    if (!profile) { this.error.set('La cuenta inició sesión, pero no tiene un perfil asociado. Contacta al administrador.'); return; }
     this.role.set(profile?.role === 'admin' ? 'admin' : 'user');
     if (profile?.role === 'user') {
-      const { data: ownStaff } = await this.auth.client.from('my_staff_roster').select('id,full_name,shift').maybeSingle();
+      const { data: ownStaff, error: staffError } = await this.auth.client.from('my_staff_roster').select('id,full_name,shift').maybeSingle();
+      if (staffError) { this.error.set(`No se pudo validar la ficha de personal: ${staffError.message}`); return; }
       this.ownStaffId.set(ownStaff?.id ?? null);
       this.ownShift.set(ownStaff?.shift ?? null);
       if (ownStaff) await this.selectShift(ownStaff.shift);
@@ -481,24 +646,33 @@ export class App implements OnInit, OnDestroy {
       this.auth.client.from('announcements').select('id,title,body,progress,created_at').order('created_at', { ascending: false }).limit(8),
       this.auth.client.from('platform_services').select('id,name,description,active').order('created_at', { ascending: true }),
     ]);
+    if (announcementResult.error || serviceResult.error) {
+      this.error.set(`No se pudieron cargar todos los datos del panel: ${announcementResult.error?.message ?? serviceResult.error?.message}`);
+    }
     this.announcements.set((announcementResult.data ?? []) as Bulletin[]);
     this.services.set((serviceResult.data ?? []) as ServiceItem[]);
     if (profile?.role === 'admin') {
-      const { count } = await this.auth.client.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'user');
+      const { count, error: countError } = await this.auth.client.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'user');
+      if (countError) this.error.set(`No se pudo cargar el conteo de cuentas: ${countError.message}`);
       this.userCount.set(count ?? 0);
       await Promise.all([this.loadStaff(), this.loadCompanies(), this.loadAttendanceReport()]);
+    }
+    } catch (cause) {
+      this.error.set(cause instanceof Error ? `No se pudo conectar con Supabase: ${cause.message}` : 'No se pudo cargar el panel desde Supabase. Revisa la conexión e inténtalo otra vez.');
     }
   }
 
   private async loadStaff(): Promise<void> {
     if (!this.auth.client) return;
-    const { data } = await this.auth.client.from('staff_admin_directory').select('id,full_name,first_name,last_name,dni,birth_date,company,company_id,email,login_id,shift,active').order('shift').order('full_name');
+    const { data, error } = await this.auth.client.from('staff_admin_directory').select('id,full_name,first_name,last_name,dni,birth_date,company,company_id,email,login_id,shift,active').order('shift').order('full_name');
+    if (error) { this.error.set(`No se pudo cargar el personal: ${error.message}`); return; }
     this.staff.set((data ?? []) as StaffMember[]);
   }
 
   private async loadCompanies(): Promise<void> {
     if (!this.auth.client) return;
-    const { data } = await this.auth.client.from('companies').select('id,name,active').order('name');
+    const { data, error } = await this.auth.client.from('companies').select('id,name,active').order('name');
+    if (error) { this.error.set(`No se pudieron cargar las empresas: ${error.message}`); return; }
     this.companies.set((data ?? []) as Company[]);
     if (!this.companies().some((company) => company.id === this.selectedCompanyId() && company.active)) {
       this.selectedCompanyId.set(this.companies().find((company) => company.active)?.id ?? '');
@@ -508,7 +682,7 @@ export class App implements OnInit, OnDestroy {
   private async loadAttendanceReport(): Promise<void> {
     if (!this.auth.client) return;
     const { data, error } = await this.auth.client.from('attendance')
-      .select('id,staff_id,attendance_date,line_number,recorded_by,created_at')
+      .select('id,staff_id,attendance_date,line_number,latitude,longitude,location_accuracy,confirmed,confirmed_at,recorded_by,created_at')
       .eq('attendance_date', this.attendanceDate())
       .order('created_at', { ascending: true });
     if (error) { this.error.set(error.message); return; }
@@ -552,6 +726,15 @@ export class App implements OnInit, OnDestroy {
     }
     this.error.set('');
     await this.loadOwnAttendanceHistory();
+  }
+
+  async confirmAttendance(record: AttendanceRecord): Promise<void> {
+    if (!this.auth.client || !this.isAdmin() || record.confirmed) return;
+    const confirmedAt = new Date().toISOString();
+    const { error } = await this.auth.client.from('attendance').update({ confirmed: true, confirmed_at: confirmedAt }).eq('id', record.id);
+    if (error) { this.error.set(error.message); return; }
+    this.attendanceReport.update((rows) => rows.map((row) => row.id === record.id ? { ...row, confirmed: true, confirmed_at: confirmedAt } : row));
+    this.message.set("Asistencia confirmada.");
   }
 
   async changeAttendanceDate(event: Event): Promise<void> {

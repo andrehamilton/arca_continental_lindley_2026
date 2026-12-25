@@ -163,9 +163,9 @@ create trigger staff_shift_change_history after update of shift on public.staff
 
 -- Keep personal identifiers and birth dates out of the roster available to users.
 create or replace view public.staff_roster with (security_barrier = true) as
-  select id, full_name, shift from public.staff where active;
+  select id, full_name, shift, login_id from public.staff where active;
 create or replace view public.my_staff_roster with (security_barrier = true) as
-  select id, full_name, shift from public.staff
+  select id, full_name, shift, login_id from public.staff
   where active and auth_user_id = (select auth.uid());
 revoke all on public.my_staff_roster from anon, public;
 grant select on public.my_staff_roster to authenticated;
@@ -221,11 +221,18 @@ create table if not exists public.attendance (
   staff_id uuid not null references public.staff(id),
   attendance_date date not null default current_date,
   line_number smallint,
+  confirmed boolean not null default false,
+  confirmed_at timestamptz,
   recorded_by uuid not null references public.profiles(id),
   created_at timestamptz not null default now(),
   unique (staff_id, attendance_date)
 );
 alter table public.attendance add column if not exists line_number smallint;
+alter table public.attendance add column if not exists latitude double precision;
+alter table public.attendance add column if not exists longitude double precision;
+alter table public.attendance add column if not exists location_accuracy double precision;
+alter table public.attendance add column if not exists confirmed boolean not null default false;
+alter table public.attendance add column if not exists confirmed_at timestamptz;
 alter table public.attendance drop constraint if exists attendance_line_number_check;
 alter table public.attendance add constraint attendance_line_number_check
   check (line_number is null or line_number between 1 and 12);

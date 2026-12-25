@@ -31,8 +31,52 @@ Deno.serve(async (request: Request) => {
   const staffId = typeof body.staff_id === 'string' ? body.staff_id : '';
   if (!staffId) return json({ error: 'No se indico a la persona.' }, 400);
   const { data: current, error: currentError } = await adminClient.from('staff')
-    .select('id,auth_user_id,email,contact_email').eq('id', staffId).maybeSingle();
+    .select('id,full_name,login_id,auth_user_id,email,contact_email,active').eq('id', staffId).maybeSingle();
   if (currentError || !current) return json({ error: 'No se encontro a la persona.' }, 404);
+
+  if (body.action === 'set_pin') {
+    const pin = typeof body.pin === 'string' ? body.pin : '';
+    if (!/^\d{6}$/.test(pin)) return json({ error: 'El PIN debe tener exactamente 6 digitos.' }, 400);
+    if (current.active !== true) return json({ error: 'Habilita el acceso de esta persona antes de asignar un PIN.' }, 400);
+    if (typeof current.email !== 'string' || !current.email) return json({ error: 'La ficha no tiene un correo de acceso asociado.' }, 400);
+    const loginId = current.login_id || `ACL-${crypto.randomUUID().replaceAll('-', '').slice(0, 24).toUpperCase()}`;
+    let authUserId = current.auth_user_id as string | null;
+    let createdUserId: string | null = null;
+    if (!authUserId) {
+      for (let page = 1; ; page++) {
+        const { data: usersPage, error: usersError } = await adminClient.auth.admin.listUsers({ page, perPage: 1000 });
+        if (usersError) return json({ error: `No se pudo buscar la cuenta: ${usersError.message}` }, 400);
+        const matchingUser = usersPage.users.find((authUser) => authUser.email?.toLowerCase() === current.email.toLowerCase());
+        if (matchingUser) { authUserId = matchingUser.id; break; }
+        if (usersPage.users.length < 1000) break;
+      }
+    }
+    if (authUserId) {
+      const { error: pinError } = await adminClient.auth.admin.updateUserById(authUserId, {
+        password: pin,
+        ban_duration: 'none',
+        user_metadata: { full_name: current.full_name, login_id: loginId, must_set_password: false },
+      });
+      if (pinError) return json({ error: `No se pudo actualizar el PIN: ${pinError.message}` }, 400);
+    } else {
+      const { data: created, error: createError } = await adminClient.auth.admin.createUser({
+        email: current.email,
+        password: pin,
+        email_confirm: true,
+        user_metadata: { full_name: current.full_name, login_id: loginId, must_set_password: false },
+      });
+      if (createError || !created.user) return json({ error: `No se pudo crear el acceso: ${createError?.message ?? 'Error inesperado.'}` }, 400);
+      authUserId = created.user.id;
+      createdUserId = created.user.id;
+    }
+    const { error: linkError } = await adminClient.from('staff')
+      .update({ auth_user_id: authUserId, login_id: loginId }).eq('id', staffId);
+    if (linkError) {
+      if (createdUserId) await adminClient.auth.admin.deleteUser(createdUserId);
+      return json({ error: `No se pudo vincular el acceso: ${linkError.message}` }, 400);
+    }
+    return json({ ok: true, access_created: Boolean(createdUserId) });
+  }
 
   if (body.action === 'set_active') {
     if (typeof body.active !== 'boolean') return json({ error: 'Indica el estado de acceso.' }, 400);
@@ -42,7 +86,7 @@ Deno.serve(async (request: Request) => {
       });
       if (authUpdateError) return json({ error: `No se pudo actualizar el acceso: ${authUpdateError.message}` }, 400);
     }
-    const { error: statusError } = await userClient.from('staff').update({ active: body.active }).eq('id', staffId);
+    const { error: statusError } = await adminClient.from('staff').update({ active: body.active }).eq('id', staffId);
     if (statusError) return json({ error: statusError.message }, 400);
     return json({ ok: true, access_linked: Boolean(current.auth_user_id) });
   }
@@ -88,7 +132,7 @@ Deno.serve(async (request: Request) => {
     await adminClient.from('profiles').update({ full_name: fullName }).eq('id', current.auth_user_id);
   }
 
-  const { error: updateError } = await userClient.from('staff').update({
+  const { error: updateError } = await adminClient.from('staff').update({
     full_name: fullName,
     first_name: firstName,
     last_name: lastName || null,

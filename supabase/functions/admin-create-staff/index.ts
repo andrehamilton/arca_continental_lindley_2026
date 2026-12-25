@@ -74,7 +74,7 @@ Deno.serve(async (request: Request) => {
     email,
     password: pin,
     email_confirm: true,
-    user_metadata: { full_name: fullName, login_id: loginId, must_set_password: true },
+    user_metadata: { full_name: fullName, login_id: loginId, must_set_password: false },
   });
   if (createError || !created.user) return json({ error: createError?.message ?? 'No se pudo crear la cuenta.' }, 400);
 
