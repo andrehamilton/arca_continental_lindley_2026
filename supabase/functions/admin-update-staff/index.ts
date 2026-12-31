@@ -78,6 +78,14 @@ Deno.serve(async (request: Request) => {
     return json({ ok: true, access_created: Boolean(createdUserId) });
   }
 
+  if (body.action === 'set_location_required') {
+    if (typeof body.location_required !== 'boolean') return json({ error: 'Indica si se debe solicitar ubicación.' }, 400);
+    const { error: locationError } = await adminClient.from('staff')
+      .update({ location_required: body.location_required }).eq('id', staffId);
+    if (locationError) return json({ error: locationError.message }, 400);
+    return json({ ok: true, location_required: body.location_required });
+  }
+
   if (body.action === 'set_active') {
     if (typeof body.active !== 'boolean') return json({ error: 'Indica el estado de acceso.' }, 400);
     if (current.auth_user_id) {
