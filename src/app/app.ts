@@ -6,7 +6,7 @@ import { SupabaseService } from './supabase.service';
 
 interface Bulletin { id: string; title: string; body: string; progress: number; created_at: string; }
 interface ServiceItem { id: string; name: string; description: string; active: boolean; }
-interface StaffMember { id: string; full_name: string; first_name: string | null; last_name: string | null; dni: string | null; birth_date: string | null; company: string | null; company_id: string | null; email: string | null; login_id: string | null; shift: number; active: boolean; }
+interface StaffMember { id: string; full_name: string; first_name: string | null; last_name: string | null; dni: string | null; birth_date: string | null; company: string | null; company_id: string | null; email: string | null; login_id: string | null; shift: number; active: boolean; location_required: boolean; }
 interface AttendanceRecord { id: string; staff_id: string; attendance_date: string; line_number?: number | null; latitude?: number | null; longitude?: number | null; location_accuracy?: number | null; confirmed?: boolean; confirmed_at?: string | null; recorded_by?: string; created_at?: string; }
 interface OwnStaffProfile { first_name: string; last_name: string | null; dni: string | null; birth_date: string | null; contact_email: string | null; }
 interface ShiftChange { id: string; previous_shift: number; new_shift: number; changed_at: string; changed_by_name: string; }
@@ -265,8 +265,8 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.loadingRoster.set(true); this.rosterError.set('');
     try {
       const result = this.session() && !this.isAdmin()
-        ? await this.auth.client.from('my_staff_roster').select('id,full_name,shift').eq('shift', value)
-        : await this.auth.client.from('staff_roster').select('id,full_name,shift').eq('shift', value).order('full_name');
+        ? await this.auth.client.from('my_staff_roster').select('id,full_name,shift,location_required').eq('shift', value)
+        : await this.auth.client.from('staff_roster').select('id,full_name,shift,location_required').eq('shift', value).order('full_name');
       if (result.error) {
         this.staff.set([]);
         this.rosterError.set(`Supabase no pudo cargar el turno: ${result.error.message}. Verifica que las migraciones estén aplicadas.`);
@@ -319,26 +319,28 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
       this.error.set('Solo puedes registrar tu propia asistencia.'); return;
     }
     this.savingAttendance.set(member.id); this.error.set(''); this.message.set('');
-    let location: GeolocationPosition;
-    try {
-      location = await this.getCurrentLocation();
-    } catch (error) {
-      this.savingAttendance.set(null);
-      this.error.set(error instanceof Error ? error.message : 'No se pudo obtener la ubicación. Activa el GPS y permite el acceso a la ubicación.');
-      return;
+    let location: GeolocationPosition | null = null;
+    if (member.location_required) {
+      try {
+        location = await this.getCurrentLocation();
+      } catch (error) {
+        this.savingAttendance.set(null);
+        this.error.set(error instanceof Error ? error.message : 'No se pudo obtener la ubicación. Activa el GPS y permite el acceso a la ubicación.');
+        return;
+      }
     }
     const { error } = await this.auth.client.from('attendance').insert({
       staff_id: member.id,
       attendance_date: this.attendanceDate(),
       line_number: lineNumber,
-      latitude: location.coords.latitude,
-      longitude: location.coords.longitude,
-      location_accuracy: location.coords.accuracy,
+      latitude: location?.coords.latitude ?? null,
+      longitude: location?.coords.longitude ?? null,
+      location_accuracy: location?.coords.accuracy ?? null,
       recorded_by: this.session()!.user.id,
     });
     this.savingAttendance.set(null);
     if (error) { this.error.set(error.code === '23505' ? 'La asistencia de esta persona ya fue registrada hoy.' : error.message); return; }
-    this.attendance.update((rows) => [...rows, { id: member.id, staff_id: member.id, attendance_date: this.attendanceDate(), line_number: lineNumber, latitude: location.coords.latitude, longitude: location.coords.longitude, location_accuracy: location.coords.accuracy }]);
+    this.attendance.update((rows) => [...rows, { id: member.id, staff_id: member.id, attendance_date: this.attendanceDate(), line_number: lineNumber, latitude: location?.coords.latitude ?? null, longitude: location?.coords.longitude ?? null, location_accuracy: location?.coords.accuracy ?? null }]);
     this.selectingAttendanceFor.set(null);
     this.message.set(`Asistencia registrada para ${member.full_name} en la Línea ${lineNumber}.`);
   }
@@ -526,6 +528,20 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     await this.loadStaff();
   }
 
+  async toggleLocationRequirement(member: StaffMember): Promise<void> {
+    if (!this.auth.client || !this.isAdmin()) return;
+    this.busy.set(true); this.error.set(''); this.message.set('');
+    const { error } = await this.auth.client.functions.invoke('admin-update-staff', { body: {
+      action: 'set_location_required', staff_id: member.id, location_required: !member.location_required,
+    } });
+    this.busy.set(false);
+    if (error) { this.error.set(await this.functionError(error)); return; }
+    this.message.set(!member.location_required
+      ? `La ubicación será obligatoria para ${member.full_name}.`
+      : `La ubicación ya no será obligatoria para ${member.full_name}.`);
+    await this.loadStaff();
+  }
+
   private async functionError(error: { message: string; context?: unknown }): Promise<string> {
     if (error.context instanceof Response) {
       try { return (await error.context.json() as { error?: string }).error ?? error.message; } catch { /* Keep the SDK message. */ }
@@ -668,7 +684,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
 
   private async loadStaff(): Promise<void> {
     if (!this.auth.client) return;
-    const { data, error } = await this.auth.client.from('staff_admin_directory').select('id,full_name,first_name,last_name,dni,birth_date,company,company_id,email,login_id,shift,active').order('shift').order('full_name');
+    const { data, error } = await this.auth.client.from('staff_admin_directory').select('id,full_name,first_name,last_name,dni,birth_date,company,company_id,email,login_id,shift,active,location_required').order('shift').order('full_name');
     if (error) { this.error.set(`No se pudo cargar el personal: ${error.message}`); return; }
     this.staff.set((data ?? []) as StaffMember[]);
   }
