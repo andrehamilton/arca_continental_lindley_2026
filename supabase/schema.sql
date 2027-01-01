@@ -99,6 +99,7 @@ create table if not exists public.staff (
   auth_user_id uuid unique references auth.users(id) on delete set null,
   shift smallint not null check (shift between 1 and 3),
   active boolean not null default true,
+  location_required boolean not null default true,
   created_at timestamptz not null default now()
 );
 -- Add the personal-data fields when upgrading a database with an older staff table.
@@ -112,6 +113,7 @@ alter table public.staff add column if not exists email text;
 alter table public.staff add column if not exists contact_email text;
 alter table public.staff add column if not exists login_id text;
 alter table public.staff add column if not exists auth_user_id uuid references auth.users(id) on delete set null;
+alter table public.staff add column if not exists location_required boolean not null default true;
 alter table public.staff alter column last_name drop not null;
 alter table public.staff alter column dni drop not null;
 alter table public.staff alter column birth_date drop not null;
@@ -163,9 +165,9 @@ create trigger staff_shift_change_history after update of shift on public.staff
 
 -- Keep personal identifiers and birth dates out of the roster available to users.
 create or replace view public.staff_roster with (security_barrier = true) as
-  select id, full_name, shift, login_id from public.staff where active;
+  select id, full_name, shift, login_id, location_required from public.staff where active;
 create or replace view public.my_staff_roster with (security_barrier = true) as
-  select id, full_name, shift, login_id from public.staff
+  select id, full_name, shift, login_id, location_required from public.staff
   where active and auth_user_id = (select auth.uid());
 revoke all on public.my_staff_roster from anon, public;
 grant select on public.my_staff_roster to authenticated;
@@ -206,7 +208,7 @@ grant execute on function public.update_my_staff_profile(text, text, text, date,
 drop view if exists public.staff_admin_directory;
 create or replace view public.staff_admin_directory with (security_barrier = true) as
   select s.id, s.full_name, s.first_name, s.last_name, s.dni, s.birth_date,
-    coalesce(c.name, s.company) as company, s.company_id, s.shift, s.contact_email as email, s.login_id, s.active
+    coalesce(c.name, s.company) as company, s.company_id, s.shift, s.contact_email as email, s.login_id, s.active, s.location_required
   from public.staff s left join public.companies c on c.id = s.company_id
   where public.is_platform_admin();
 revoke all on public.staff from anon, authenticated;

@@ -6,7 +6,7 @@ import { SupabaseService } from './supabase.service';
 
 interface Bulletin { id: string; title: string; body: string; progress: number; created_at: string; }
 interface ServiceItem { id: string; name: string; description: string; active: boolean; }
-interface StaffMember { id: string; full_name: string; first_name: string | null; last_name: string | null; dni: string | null; birth_date: string | null; company: string | null; company_id: string | null; email: string | null; login_id: string | null; shift: number; active: boolean; }
+interface StaffMember { id: string; full_name: string; first_name: string | null; last_name: string | null; dni: string | null; birth_date: string | null; company: string | null; company_id: string | null; email: string | null; login_id: string | null; shift: number; active: boolean; location_required: boolean; }
 interface AttendanceRecord { id: string; staff_id: string; attendance_date: string; line_number?: number | null; latitude?: number | null; longitude?: number | null; location_accuracy?: number | null; confirmed?: boolean; confirmed_at?: string | null; recorded_by?: string; created_at?: string; }
 interface OwnStaffProfile { first_name: string; last_name: string | null; dni: string | null; birth_date: string | null; contact_email: string | null; }
 interface ShiftChange { id: string; previous_shift: number; new_shift: number; changed_at: string; changed_by_name: string; }
@@ -115,7 +115,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     let height = 0;
     let pulseRadius = 0;
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const particles = Array.from({ length: 48 }, () => ({
+    const particles = Array.from({ length: 20 }, () => ({
       x: Math.random(), y: Math.random(),
       vx: (Math.random() - 0.5) * 0.00018,
       vy: (Math.random() - 0.5) * 0.00018,
@@ -162,11 +162,13 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   async ngOnInit(): Promise<void> {
     this.clockInterval = globalThis.setInterval(() => this.currentTime.set(this.formatCurrentTime()), 1000);
     if (!this.auth.client) { this.loading.set(false); return; }
-    const { data } = this.auth.client.auth.onAuthStateChange((_event: AuthChangeEvent, session) => {
+    const { data } = this.auth.client.auth.onAuthStateChange((event: AuthChangeEvent, session) => {
       this.session.set(session);
       if (session) {
         this.needsPassword.set(session.user.user_metadata['must_set_password'] === true);
-        globalThis.setTimeout(() => void this.loadWorkspace(session), 0);
+        if (event !== 'INITIAL_SESSION' && event !== 'TOKEN_REFRESHED') {
+          globalThis.setTimeout(() => void this.loadWorkspace(session), 0);
+        }
       } else {
         this.role.set('user'); this.needsPassword.set(false); this.announcements.set([]); this.services.set([]);
         this.ownStaffId.set(null); this.ownShift.set(null); this.staff.set([]); this.attendance.set([]);
@@ -194,6 +196,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   activeService(service: ServiceItem): boolean { return service.active; }
   setTab(value: 'overview' | 'users' | 'updates' | 'services' | 'personnel' | 'attendance' | 'my-attendance' | 'report' | 'information'): void {
     this.tab.set(value); this.error.set(''); this.message.set('');
+    if (value === 'personnel' && this.isAdmin()) void Promise.all([this.loadStaff(), this.loadCompanies()]);
     if (value === 'attendance') void this.loadAttendanceReport();
     if (value === 'my-attendance' || value === 'report') void this.loadOwnAttendanceHistory();
     if (value === 'information') void this.loadOwnProfile();
@@ -265,8 +268,8 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.loadingRoster.set(true); this.rosterError.set('');
     try {
       const result = this.session() && !this.isAdmin()
-        ? await this.auth.client.from('my_staff_roster').select('id,full_name,shift').eq('shift', value)
-        : await this.auth.client.from('staff_roster').select('id,full_name,shift').eq('shift', value).order('full_name');
+        ? await this.auth.client.from('my_staff_roster').select('id,full_name,shift,location_required').eq('shift', value)
+        : await this.auth.client.from('staff_roster').select('id,full_name,shift,location_required').eq('shift', value).order('full_name');
       if (result.error) {
         this.staff.set([]);
         this.rosterError.set(`Supabase no pudo cargar el turno: ${result.error.message}. Verifica que las migraciones estén aplicadas.`);
@@ -319,26 +322,28 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
       this.error.set('Solo puedes registrar tu propia asistencia.'); return;
     }
     this.savingAttendance.set(member.id); this.error.set(''); this.message.set('');
-    let location: GeolocationPosition;
-    try {
-      location = await this.getCurrentLocation();
-    } catch (error) {
-      this.savingAttendance.set(null);
-      this.error.set(error instanceof Error ? error.message : 'No se pudo obtener la ubicación. Activa el GPS y permite el acceso a la ubicación.');
-      return;
+    let location: GeolocationPosition | null = null;
+    if (member.location_required) {
+      try {
+        location = await this.getCurrentLocation();
+      } catch (error) {
+        this.savingAttendance.set(null);
+        this.error.set(error instanceof Error ? error.message : 'No se pudo obtener la ubicación. Activa el GPS y permite el acceso a la ubicación.');
+        return;
+      }
     }
     const { error } = await this.auth.client.from('attendance').insert({
       staff_id: member.id,
       attendance_date: this.attendanceDate(),
       line_number: lineNumber,
-      latitude: location.coords.latitude,
-      longitude: location.coords.longitude,
-      location_accuracy: location.coords.accuracy,
+      latitude: location?.coords.latitude ?? null,
+      longitude: location?.coords.longitude ?? null,
+      location_accuracy: location?.coords.accuracy ?? null,
       recorded_by: this.session()!.user.id,
     });
     this.savingAttendance.set(null);
     if (error) { this.error.set(error.code === '23505' ? 'La asistencia de esta persona ya fue registrada hoy.' : error.message); return; }
-    this.attendance.update((rows) => [...rows, { id: member.id, staff_id: member.id, attendance_date: this.attendanceDate(), line_number: lineNumber, latitude: location.coords.latitude, longitude: location.coords.longitude, location_accuracy: location.coords.accuracy }]);
+    this.attendance.update((rows) => [...rows, { id: member.id, staff_id: member.id, attendance_date: this.attendanceDate(), line_number: lineNumber, latitude: location?.coords.latitude ?? null, longitude: location?.coords.longitude ?? null, location_accuracy: location?.coords.accuracy ?? null }]);
     this.selectingAttendanceFor.set(null);
     this.message.set(`Asistencia registrada para ${member.full_name} en la Línea ${lineNumber}.`);
   }
@@ -526,6 +531,20 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     await this.loadStaff();
   }
 
+  async toggleLocationRequirement(member: StaffMember): Promise<void> {
+    if (!this.auth.client || !this.isAdmin()) return;
+    this.busy.set(true); this.error.set(''); this.message.set('');
+    const { error } = await this.auth.client.functions.invoke('admin-update-staff', { body: {
+      action: 'set_location_required', staff_id: member.id, location_required: !member.location_required,
+    } });
+    this.busy.set(false);
+    if (error) { this.error.set(await this.functionError(error)); return; }
+    this.message.set(!member.location_required
+      ? `La ubicación será obligatoria para ${member.full_name}.`
+      : `La ubicación ya no será obligatoria para ${member.full_name}.`);
+    await this.loadStaff();
+  }
+
   private async functionError(error: { message: string; context?: unknown }): Promise<string> {
     if (error.context instanceof Response) {
       try { return (await error.context.json() as { error?: string }).error ?? error.message; } catch { /* Keep the SDK message. */ }
@@ -646,9 +665,13 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
         this.rosterError.set('Tu cuenta no está vinculada a un registro de personal. Contacta al administrador.');
       }
     } else { this.ownStaffId.set(null); this.ownShift.set(null); }
-    const [announcementResult, serviceResult] = await Promise.all([
+    const userCountRequest = profile.role === 'admin'
+      ? this.auth.client.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'user')
+      : null;
+    const [announcementResult, serviceResult, countResult] = await Promise.all([
       this.auth.client.from('announcements').select('id,title,body,progress,created_at').order('created_at', { ascending: false }).limit(8),
       this.auth.client.from('platform_services').select('id,name,description,active').order('created_at', { ascending: true }),
+      userCountRequest ?? Promise.resolve(null),
     ]);
     if (announcementResult.error || serviceResult.error) {
       this.error.set(`No se pudieron cargar todos los datos del panel: ${announcementResult.error?.message ?? serviceResult.error?.message}`);
@@ -656,10 +679,8 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.announcements.set((announcementResult.data ?? []) as Bulletin[]);
     this.services.set((serviceResult.data ?? []) as ServiceItem[]);
     if (profile?.role === 'admin') {
-      const { count, error: countError } = await this.auth.client.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'user');
-      if (countError) this.error.set(`No se pudo cargar el conteo de cuentas: ${countError.message}`);
-      this.userCount.set(count ?? 0);
-      await Promise.all([this.loadStaff(), this.loadCompanies(), this.loadAttendanceReport()]);
+      if (countResult?.error) this.error.set(`No se pudo cargar el conteo de cuentas: ${countResult.error.message}`);
+      this.userCount.set(countResult?.count ?? 0);
     }
     } catch (cause) {
       this.error.set(cause instanceof Error ? `No se pudo conectar con Supabase: ${cause.message}` : 'No se pudo cargar el panel desde Supabase. Revisa la conexión e inténtalo otra vez.');
@@ -668,7 +689,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
 
   private async loadStaff(): Promise<void> {
     if (!this.auth.client) return;
-    const { data, error } = await this.auth.client.from('staff_admin_directory').select('id,full_name,first_name,last_name,dni,birth_date,company,company_id,email,login_id,shift,active').order('shift').order('full_name');
+    const { data, error } = await this.auth.client.from('staff_admin_directory').select('id,full_name,first_name,last_name,dni,birth_date,company,company_id,email,login_id,shift,active,location_required').order('shift').order('full_name');
     if (error) { this.error.set(`No se pudo cargar el personal: ${error.message}`); return; }
     this.staff.set((data ?? []) as StaffMember[]);
   }
