@@ -115,7 +115,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     let height = 0;
     let pulseRadius = 0;
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const particles = Array.from({ length: 48 }, () => ({
+    const particles = Array.from({ length: 20 }, () => ({
       x: Math.random(), y: Math.random(),
       vx: (Math.random() - 0.5) * 0.00018,
       vy: (Math.random() - 0.5) * 0.00018,
@@ -162,11 +162,13 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   async ngOnInit(): Promise<void> {
     this.clockInterval = globalThis.setInterval(() => this.currentTime.set(this.formatCurrentTime()), 1000);
     if (!this.auth.client) { this.loading.set(false); return; }
-    const { data } = this.auth.client.auth.onAuthStateChange((_event: AuthChangeEvent, session) => {
+    const { data } = this.auth.client.auth.onAuthStateChange((event: AuthChangeEvent, session) => {
       this.session.set(session);
       if (session) {
         this.needsPassword.set(session.user.user_metadata['must_set_password'] === true);
-        globalThis.setTimeout(() => void this.loadWorkspace(session), 0);
+        if (event !== 'INITIAL_SESSION' && event !== 'TOKEN_REFRESHED') {
+          globalThis.setTimeout(() => void this.loadWorkspace(session), 0);
+        }
       } else {
         this.role.set('user'); this.needsPassword.set(false); this.announcements.set([]); this.services.set([]);
         this.ownStaffId.set(null); this.ownShift.set(null); this.staff.set([]); this.attendance.set([]);
@@ -194,6 +196,7 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
   activeService(service: ServiceItem): boolean { return service.active; }
   setTab(value: 'overview' | 'users' | 'updates' | 'services' | 'personnel' | 'attendance' | 'my-attendance' | 'report' | 'information'): void {
     this.tab.set(value); this.error.set(''); this.message.set('');
+    if (value === 'personnel' && this.isAdmin()) void Promise.all([this.loadStaff(), this.loadCompanies()]);
     if (value === 'attendance') void this.loadAttendanceReport();
     if (value === 'my-attendance' || value === 'report') void this.loadOwnAttendanceHistory();
     if (value === 'information') void this.loadOwnProfile();
@@ -662,9 +665,13 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
         this.rosterError.set('Tu cuenta no está vinculada a un registro de personal. Contacta al administrador.');
       }
     } else { this.ownStaffId.set(null); this.ownShift.set(null); }
-    const [announcementResult, serviceResult] = await Promise.all([
+    const userCountRequest = profile.role === 'admin'
+      ? this.auth.client.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'user')
+      : null;
+    const [announcementResult, serviceResult, countResult] = await Promise.all([
       this.auth.client.from('announcements').select('id,title,body,progress,created_at').order('created_at', { ascending: false }).limit(8),
       this.auth.client.from('platform_services').select('id,name,description,active').order('created_at', { ascending: true }),
+      userCountRequest ?? Promise.resolve(null),
     ]);
     if (announcementResult.error || serviceResult.error) {
       this.error.set(`No se pudieron cargar todos los datos del panel: ${announcementResult.error?.message ?? serviceResult.error?.message}`);
@@ -672,10 +679,8 @@ export class App implements AfterViewInit, OnInit, OnDestroy {
     this.announcements.set((announcementResult.data ?? []) as Bulletin[]);
     this.services.set((serviceResult.data ?? []) as ServiceItem[]);
     if (profile?.role === 'admin') {
-      const { count, error: countError } = await this.auth.client.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'user');
-      if (countError) this.error.set(`No se pudo cargar el conteo de cuentas: ${countError.message}`);
-      this.userCount.set(count ?? 0);
-      await Promise.all([this.loadStaff(), this.loadCompanies(), this.loadAttendanceReport()]);
+      if (countResult?.error) this.error.set(`No se pudo cargar el conteo de cuentas: ${countResult.error.message}`);
+      this.userCount.set(countResult?.count ?? 0);
     }
     } catch (cause) {
       this.error.set(cause instanceof Error ? `No se pudo conectar con Supabase: ${cause.message}` : 'No se pudo cargar el panel desde Supabase. Revisa la conexión e inténtalo otra vez.');
